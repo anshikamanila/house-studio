@@ -1,0 +1,12 @@
+{
+  "name": "@house/model",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": "./src/index.ts",
+  "dependencies": {
+    "@house/geometry": "*",
+    "immer": "^11.2.26",
+    "zod": "^4.6.7"
+  }
+}

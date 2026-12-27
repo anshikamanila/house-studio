@@ -1,0 +1,26 @@
+import { z } from 'zod';
+
+const id = <P extends string>(prefix: P) =>
+  z.custom<`${P}_${string}`>(
+    (value) => typeof value === 'string' && value.startsWith(`${prefix}_`) && value.length > prefix.length + 1,
+    { error: `expected an ID starting with "${prefix}_"` },
+  );
+
+export const projectId = id('project');
+export const floorId = id('floor');
+export const vertexId = id('vertex');
+export const wallId = id('wall');
+export const openingId = id('opening');
+export const roomId = id('room');
+export const assetId = id('asset');
+
+export type ProjectId = z.infer<typeof projectId>;
+export type FloorId = z.infer<typeof floorId>;
+export type VertexId = z.infer<typeof vertexId>;
+export type WallId = z.infer<typeof wallId>;
+export type OpeningId = z.infer<typeof openingId>;
+export type RoomId = z.infer<typeof roomId>;
+export type AssetId = z.infer<typeof assetId>;
+
+/** Supplies the unique part of an ID. Passed in so that tests are repeatable. */
+export type UniqueSource = () => string;

@@ -1,0 +1,74 @@
+@import 'tailwindcss';
+@import '@fontsource-variable/hanken-grotesk';
+
+:root {
+  color-scheme: light;
+  --ground: #f3ecdc;
+  --sheet: #fcf8ee;
+  --ink: #2b2d2a;
+  --ink-soft: #5d5c52;
+  --rule: #d8ceb8;
+  --control-line: #8c8673;
+  --olive: #59613d;
+  --on-olive: #fcf8ee;
+  --olive-wash: #e4e3cd;
+  --gold: #b08a3f;
+  --danger: #96392a;
+}
+:root[data-theme='dark'] {
+  color-scheme: dark;
+  --ground: #242623;
+  --sheet: #2f322d;
+  --ink: #f1ebdc;
+  --ink-soft: #b9b5a5;
+  --rule: #484b43;
+  --control-line: #85877a;
+  --olive: #b1ba8b;
+  --on-olive: #242623;
+  --olive-wash: #3f4435;
+  --gold: #d2b06f;
+  --danger: #efa08f;
+}
+
+@theme inline {
+  --font-sans: 'Hanken Grotesk Variable', system-ui, sans-serif;
+  --color-*: initial;
+  --color-ground: var(--ground);
+  --color-sheet: var(--sheet);
+  --color-ink: var(--ink);
+  --color-ink-soft: var(--ink-soft);
+  --color-rule: var(--rule);
+  --color-control-line: var(--control-line);
+  --color-olive: var(--olive);
+  --color-on-olive: var(--on-olive);
+  --color-olive-wash: var(--olive-wash);
+  --color-gold: var(--gold);
+  --color-danger: var(--danger);
+}
+
+@layer base {
+  body {
+    @apply bg-ground font-sans text-[15px] leading-normal text-ink;
+    font-variant-numeric: tabular-nums lining-nums;
+  }
+  :focus-visible {
+    outline: 2px solid var(--ink);
+    outline-offset: 2px;
+  }
+  dialog {
+    margin: auto;
+  }
+  dialog::backdrop {
+    background: rgb(28 30 27 / 0.55);
+  }
+}
+
+/* The layout is designed for 1280 x 720 and larger. */
+.viewport-notice {
+  display: none;
+}
+@media (max-width: 1279px), (max-height: 719px) {
+  .viewport-notice {
+    display: block;
+  }
+}
