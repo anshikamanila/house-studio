@@ -1,4 +1,4 @@
-import { checkName } from '@house/model';
+import { nameProblem } from '@house/model';
 import { useId, useState } from 'react';
 import { Button, Dialog, DialogActions, ErrorText, inputClass } from '../ui/controls.tsx';
 
@@ -16,7 +16,7 @@ export function NameDialog({ title, action, initial, onSubmit, onClose }: {
   const [busy, setBusy] = useState(false);
 
   const submit = async () => {
-    const problem = checkName(name)?.message;
+    const problem = nameProblem(name);
     if (problem) {
       setError(problem);
       return;

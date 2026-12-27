@@ -1,40 +1,73 @@
 @import 'tailwindcss';
 @import '@fontsource-variable/hanken-grotesk';
 
+/*
+ * Surfaces, from frame to content: chrome (charcoal frame), sheet (panels), paper (drawing and fields).
+ * Gold marks selection and the active tool only.
+ */
 :root {
   color-scheme: light;
-  --ground: #f3ecdc;
-  --sheet: #fcf8ee;
-  --ink: #2b2d2a;
-  --ink-soft: #5d5c52;
-  --rule: #d8ceb8;
-  --control-line: #8c8673;
-  --olive: #59613d;
-  --on-olive: #fcf8ee;
-  --olive-wash: #e4e3cd;
-  --gold: #b08a3f;
-  --danger: #96392a;
+  --sheet: #f5f1e6;
+  --paper: #fffefa;
+  --ink: #242722;
+  --ink-soft: #595b50;
+  --rule: #dbd4c2;
+  --control-line: #858069;
+  --olive: #56642f;
+  --on-olive: #fffefa;
+  --olive-wash: #e3e6cf;
+  --gold: #a87918;
+  --danger: #a2321f;
+  --wall: #2b2e29;
+  --grid: #efece1;
+  --grid-major: #dcd7c6;
+  --room: #dbe2bf;
 }
 :root[data-theme='dark'] {
   color-scheme: dark;
-  --ground: #242623;
-  --sheet: #2f322d;
-  --ink: #f1ebdc;
-  --ink-soft: #b9b5a5;
-  --rule: #484b43;
-  --control-line: #85877a;
-  --olive: #b1ba8b;
-  --on-olive: #242623;
-  --olive-wash: #3f4435;
-  --gold: #d2b06f;
-  --danger: #efa08f;
+  --sheet: #272a25;
+  --paper: #1e211d;
+  --ink: #f3eedf;
+  --ink-soft: #bcb9aa;
+  --rule: #3e423a;
+  --control-line: #85887a;
+  --olive: #b5c283;
+  --on-olive: #1c1f1a;
+  --olive-wash: #3b4230;
+  --gold: #e0b95f;
+  --danger: #f3a08e;
+  --wall: #ddd8c7;
+  --grid: #282c26;
+  --grid-major: #383d35;
+  --room: #48542f;
+}
+/* The charcoal frame, the same in both themes. Controls inside it pick these values up. */
+.chrome,
+:root[data-theme='dark'] .chrome {
+  color-scheme: dark;
+  --sheet: #21241f;
+  --ink: #f5f0e2;
+  --ink-soft: #bdbaab;
+  --rule: #3f433a;
+  --control-line: #8a8d7e;
+  --olive-wash: #383d31;
+  --gold: #e0b95f;
+  --danger: #f3a08e;
+  --paper: transparent;
+  background: var(--sheet);
+  color: var(--ink);
+}
+:root[data-theme='dark'] .chrome {
+  --sheet: #141612;
+  --rule: #33372f;
+  --olive-wash: #2b2f25;
 }
 
 @theme inline {
   --font-sans: 'Hanken Grotesk Variable', system-ui, sans-serif;
   --color-*: initial;
-  --color-ground: var(--ground);
   --color-sheet: var(--sheet);
+  --color-paper: var(--paper);
   --color-ink: var(--ink);
   --color-ink-soft: var(--ink-soft);
   --color-rule: var(--rule);
@@ -44,11 +77,12 @@
   --color-olive-wash: var(--olive-wash);
   --color-gold: var(--gold);
   --color-danger: var(--danger);
+  --color-wall: var(--wall);
 }
 
 @layer base {
   body {
-    @apply bg-ground font-sans text-[15px] leading-normal text-ink;
+    @apply bg-sheet font-sans text-[15px] leading-normal text-ink;
     font-variant-numeric: tabular-nums lining-nums;
   }
   :focus-visible {
@@ -63,12 +97,18 @@
   }
 }
 
-/* The layout is designed for 1280 x 720 and larger. */
+/* Designed for 1280 x 720. It stays usable down to 720 x 600; below that a notice appears. */
 .viewport-notice {
   display: none;
 }
-@media (max-width: 1279px), (max-height: 719px) {
+@media (max-width: 719px), (max-height: 599px) {
   .viewport-notice {
     display: block;
   }
+}
+
+.snap-menu {
+  position: fixed;
+  inset: auto auto 56px 304px;
+  margin: 0;
 }

@@ -1,23 +1,6 @@
 import { readFile } from 'node:fs/promises';
 import { expect, test, type Page } from '@playwright/test';
-
-const row = (page: Page, name: string) => page.getByRole('row').filter({ has: page.getByRole('link', { name, exact: true }) });
-const status = (page: Page) => page.getByRole('banner').getByRole('status');
-const saved = (page: Page) => expect(status(page)).toHaveText('Saved');
-
-async function createProject(page: Page, name: string) {
-  await page.goto('/');
-  await page.getByRole('button', { name: 'New project' }).click();
-  await page.getByLabel('Project name').fill(name);
-  await page.getByRole('button', { name: 'Create project' }).click();
-  await expect(page.getByRole('heading', { level: 1, name })).toBeVisible();
-}
-
-async function setField(page: Page, label: string | RegExp, value: string) {
-  const field = page.getByLabel(label);
-  await field.fill(value);
-  await field.press('Enter');
-}
+import { createProject, row, saved, setField, status } from './helpers.ts';
 
 /** Changes the stored record directly, as damage or another app version would. */
 async function changeStored(page: Page, change: Record<string, unknown>) {
@@ -318,6 +301,6 @@ test('small windows show a notice', async ({ page }) => {
   await createProject(page, 'Small');
   const notice = page.getByText('This window is smaller than House Studio is designed for.');
   await expect(notice).toBeHidden();
-  await page.setViewportSize({ width: 1100, height: 800 });
+  await page.setViewportSize({ width: 700, height: 800 });
   await expect(notice).toBeVisible();
 });

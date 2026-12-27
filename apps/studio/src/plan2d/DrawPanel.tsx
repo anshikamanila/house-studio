@@ -1,0 +1,74 @@
+import type { DisplayUnit } from '@house/model';
+import { useEffect, useRef, useState } from 'react';
+import { useStore } from 'zustand';
+import { Button, inputClass } from '../ui/controls.tsx';
+import type { Editor } from './editor.ts';
+
+/** Exact values for the shape being drawn. Typing a digit while drawing goes straight to the first field. */
+export function DrawPanel({ editor, unit }: { editor: Editor; unit: DisplayUnit }) {
+  const draft = useStore(editor.store, (state) => state.draft);
+  const typed = useStore(editor.store, (state) => state.typed);
+  const first = useRef<HTMLInputElement>(null);
+  const drawing = draft?.kind === 'wall' || draft?.kind === 'room';
+
+  useEffect(() => {
+    if (!drawing) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.metaKey || event.ctrlKey || event.altKey || !/^[\d.]$/.test(event.key)) return;
+      if (event.target instanceof Element && event.target.closest('input, select, textarea, dialog')) return;
+      event.preventDefault();
+      first.current?.focus();
+      editor.setTyped(0, event.key);
+    };
+    addEventListener('keydown', onKey);
+    return () => { removeEventListener('keydown', onKey); };
+  }, [drawing, editor]);
+
+  if (draft?.kind === 'calibrate' && draft.second) return <CalibratePanel editor={editor} unit={unit} />;
+  if (!drawing) return null;
+  const labels = draft.kind === 'wall' ? [`Centreline length (${unit})`, 'Angle (degrees)'] : [`Clear width (${unit})`, `Clear depth (${unit})`];
+  return (
+    <form
+      className="absolute top-4 left-1/2 flex w-max max-w-[calc(100%-2rem)] -translate-x-1/2 flex-wrap items-end gap-3 rounded-md border border-control-line bg-sheet p-3"
+      onSubmit={(event) => {
+        event.preventDefault();
+        if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+        editor.submitTyped();
+      }}
+    >
+      {([0, 1] as const).map((index) => (
+        <label key={index} className="w-36 text-sm font-medium text-ink-soft">
+          <span className="mb-1 block">{labels[index]}</span>
+          <input
+            ref={index === 0 ? first : undefined}
+            className={inputClass}
+            autoComplete="off"
+            value={typed[index]}
+            onChange={(event) => { editor.setTyped(index, event.target.value); }}
+          />
+        </label>
+      ))}
+      <Button variant="primary" type="submit" disabled={typed.every((text) => text.trim() === '')}>{draft.kind === 'wall' ? 'Add wall' : 'Add room'}</Button>
+      <Button variant="quiet" onClick={() => { editor.cancel(); }}>Stop</Button>
+    </form>
+  );
+}
+
+function CalibratePanel({ editor, unit }: { editor: Editor; unit: DisplayUnit }) {
+  const [text, setText] = useState('');
+  return (
+    <form
+      className="absolute top-4 left-1/2 flex w-max max-w-[calc(100%-2rem)] -translate-x-1/2 flex-wrap items-end gap-3 rounded-md border border-control-line bg-sheet p-3"
+      onSubmit={(event) => {
+        event.preventDefault();
+        editor.calibrate(text);
+      }}
+    >
+      <label className="w-56 text-sm font-medium text-ink-soft">
+        <span className="mb-1 block">Real distance between points ({unit})</span>
+        <input autoFocus autoComplete="off" className={inputClass} value={text} onChange={(event) => { setText(event.target.value); }} />
+      </label>
+      <Button variant="primary" type="submit" disabled={text.trim() === ''}>Apply scale</Button>
+    </form>
+  );
+}

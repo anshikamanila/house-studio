@@ -8,7 +8,7 @@ import {
 export class MemoryRepository implements ProjectRepository {
   readonly records = new Map<ProjectId, ProjectRecord>();
   private readonly summaries = new Map<ProjectId, ProjectSummary>();
-  private readonly assets = new Map<ProjectId, Map<AssetId, StoredAsset>>();
+  private readonly assets = new Map<ProjectId, Map<AssetId, StoredAsset & { storedAt: number }>>();
   private readonly now: () => Date;
 
   constructor(now: () => Date = () => new Date()) {
@@ -37,9 +37,11 @@ export class MemoryRepository implements ProjectRepository {
     return Promise.resolve({ status: 'ok', revision });
   }
 
-  async saveCopy(copy: Project, imagesFrom: ProjectId): Promise<SaveResult> {
+  async saveCopy(copy: Project, images: ProjectId | StoredAsset[]): Promise<SaveResult> {
     const result = await this.save(copy, 0);
-    if (result.status === 'ok') this.assets.set(copy.id, new Map(this.assets.get(imagesFrom)));
+    if (result.status !== 'ok') return result;
+    const assets = typeof images === 'string' ? [...(this.assets.get(images)?.values() ?? [])] : images;
+    for (const asset of assets) await this.putAsset(copy.id, asset);
     return result;
   }
 
@@ -51,13 +53,22 @@ export class MemoryRepository implements ProjectRepository {
   }
 
   putAsset(projectId: ProjectId, asset: StoredAsset): Promise<void> {
-    const assets = this.assets.get(projectId) ?? new Map<AssetId, StoredAsset>();
-    assets.set(asset.id, structuredClone(asset));
+    const assets = this.assets.get(projectId) ?? new Map<AssetId, StoredAsset & { storedAt: number }>();
+    assets.set(asset.id, { ...structuredClone(asset), storedAt: this.now().getTime() });
     this.assets.set(projectId, assets);
     return Promise.resolve();
   }
 
   getAsset(projectId: ProjectId, id: AssetId): Promise<StoredAsset | null> {
-    return Promise.resolve(this.assets.get(projectId)?.get(id) ?? null);
+    const found = this.assets.get(projectId)?.get(id);
+    return Promise.resolve(found ? { id: found.id, mimeType: found.mimeType, bytes: found.bytes } : null);
+  }
+
+  pruneAssets(projectId: ProjectId, keep: AssetId[], before: Date): Promise<void> {
+    const assets = this.assets.get(projectId);
+    for (const asset of assets?.values() ?? []) {
+      if (!keep.includes(asset.id) && asset.storedAt < before.getTime()) assets?.delete(asset.id);
+    }
+    return Promise.resolve();
   }
 }

@@ -16,7 +16,7 @@ async function open() {
   const project = make();
   await repo.save(project, 0);
   const save = vi.spyOn(repo, 'save');
-  const session = openSession(repo, { project, revision: 1 });
+  const session = openSession(repo, { project, revision: 1 }, () => 'x');
   const storedName = async () => {
     const result = await repo.load(project.id);
     return result.status === 'ok' ? result.project.name : result.status;

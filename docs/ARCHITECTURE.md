@@ -8,7 +8,7 @@ Status: **approved 2026-12-27**.
  user input ──> tool (2D today; 3D, elevation later)
                    │ command (plain data)
                    ▼
-          packages/model: execute(project, command)
+          packages/model: execute(project, command, unique)
           apply > round > check > update room identity
                    │ new immutable Project + undo patches,
                    │ or a typed error and no change
@@ -36,8 +36,9 @@ house-studio/
 │       ├── src/
 │       │   ├── app/          routing, theme, error boundary
 │       │   ├── dashboard/
-│       │   ├── workspace/    toolbar, palette, inspector, view controls
-│       │   ├── plan2d/       Konva layers, tools, snapping UI, view transform
+│       │   ├── workspace/    page layout, tool palette, view bar
+│       │   ├── inspector/    property panels
+│       │   ├── plan2d/       editor (tools), drawing, input, view transform
 │       │   ├── state/        Zustand stores, autosave
 │       │   └── ui/           shared controls
 │       └── e2e/              Playwright tests
@@ -93,7 +94,7 @@ Selection holds entity IDs only and is pruned when an entity disappears.
 
 ## 5. Commands and history
 
-Every project change is a command: serialisable data passed to `execute(project, command)`. This is the only write path for all tools, the inspector, later 3D and elevation editing, and tests.
+Every project change is a command: serialisable data passed to `execute(project, command, unique)`. `unique` supplies IDs for entities the command creates, so tests are repeatable. This is the only write path for all tools, the inspector, later 3D and elevation editing, and tests.
 
 The pipeline runs in order:
 
@@ -117,8 +118,9 @@ Derived data is not saved. The dashboard thumbnail is the exception: it is a cac
 ## 7. 2D canvas
 
 - One pure `ViewTransform` converts between plan millimetres and screen pixels. The model's Y axis points up and the screen's points down; the flip happens only here.
-- Layers: imported image, grid, rooms, walls and openings, dimensions, interaction. Dragging redraws only the interaction layer where possible.
-- Tools are state machines that take plan-space events and emit commands. They hold no Konva references and are unit tested directly.
+- Two Konva layers. The plan layer draws image, grid, rooms, walls, openings, dimensions and labels, in that order. The interaction layer draws selection, guides and the shape being drawn. Pointer moves redraw only the interaction layer; a drag preview redraws both.
+- Each layer is one shape that draws from `deriveFloor`, not a node per wall. Konva receives no events: hit testing is a function in `geometry`.
+- The editor (`plan2d/editor.ts`) holds the tools as state machines that take pointer positions and emit commands. It uses no DOM or Konva and is unit tested directly.
 - Snapping is a pure function in `geometry`. The caller converts a pixel tolerance to millimetres. Priority: vertex, wall point, alignment, angle, grid. A typed value bypasses snapping.
 - Canvas content is invisible to the DOM. The status bar and inspector mirror the selection as text, for accessibility and testing.
 
@@ -129,17 +131,18 @@ interface ProjectRepository {
   list(): Promise<ProjectSummary[]>;
   load(id): Promise<LoadResult>;                   // ok | not-found | corrupt | newer-version
   save(project, expectedRevision): Promise<SaveResult>; // ok | conflict | quota | failed
-  saveCopy(copy, imagesFrom): Promise<SaveResult>; // new project plus copied images
+  saveCopy(copy, images): Promise<SaveResult>;     // new project; images from a project or given directly
   remove(id): Promise<void>;
   putAsset(projectId, asset): Promise<void>;
   getAsset(projectId, assetId): Promise<StoredAsset | null>;
+  pruneAssets(projectId, keep, before): Promise<void>; // removes unused images stored before a date
 }
 ```
 
 - **Autosave** runs 500 ms after the last change, and is also attempted when the tab is hidden. "Saved" is shown only after the transaction completes. Closing the tab with unsaved work triggers the browser's warning.
 - **Two tabs**: each save states the revision it is based on. A mismatch is a conflict: the user chooses to reload or save a copy. Nothing is overwritten silently.
 - **Migrations**: files carry a schema version and are upgraded step by step on load. The original is kept until the upgraded copy has been saved. A file from a newer version is refused, not guessed at.
-- **Images** are stored as bytes, separate from the project document. From Phase 1, assets with no remaining reference are removed at project load, not during editing, so undo still works.
+- **Images** are stored as bytes, separate from the project document. Images with no remaining reference are removed at project load, not during editing, so undo still works. Only those stored more than a day ago are removed, because another tab may still be using a newer one.
 - **Leaving** a project saves it first. If that fails, the user is asked before anything is lost.
 - **Eviction**: the app requests persistent storage and reports when the browser declines.
 

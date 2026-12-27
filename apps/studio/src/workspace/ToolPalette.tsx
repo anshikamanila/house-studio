@@ -1,0 +1,34 @@
+import { useStore } from 'zustand';
+import type { Editor, Tool } from '../plan2d/editor.ts';
+
+const TOOLS: { tool: Tool; name: string; key: string; path: string }[] = [
+  { tool: 'select', name: 'Select', key: 'V', path: 'M5 3l12 9-5.2 1L9 18z' },
+  { tool: 'wall', name: 'Wall', key: 'W', path: 'M3 15.5 15.5 3l2.5 2.5L5.5 18z' },
+  { tool: 'room', name: 'Room', key: 'R', path: 'M3 4h15v13H3zM6 7h9v7H6z' },
+  { tool: 'door', name: 'Door', key: 'D', path: 'M4 17V4a13 13 0 0 1 13 13M2 17h17' },
+  { tool: 'window', name: 'Window', key: 'N', path: 'M2 8h17v5H2zM2 10.5h17' },
+];
+const BY_KEY = new Map(TOOLS.map(({ key, tool }) => [key.toLowerCase(), tool]));
+export const toolForKey = (key: string) => BY_KEY.get(key.toLowerCase());
+
+export function ToolPalette({ editor }: { editor: Editor }) {
+  const active = useStore(editor.store, (state) => state.tool);
+  return (
+    <nav aria-label="Drawing tools" className="chrome flex w-[76px] shrink-0 flex-col gap-1 p-2">
+      {TOOLS.map(({ tool, name, key, path }) => (
+        <button
+          key={tool}
+          type="button"
+          aria-pressed={active === tool}
+          aria-keyshortcuts={key}
+          title={`${name} (${key})`}
+          onClick={() => { editor.setTool(tool); }}
+          className={`flex cursor-pointer flex-col items-center gap-0.5 rounded border-2 py-1.5 text-[13px] font-medium ${active === tool ? 'border-gold bg-olive-wash text-gold' : 'border-transparent hover:bg-olive-wash'}`}
+        >
+          <svg aria-hidden viewBox="0 0 21 21" className="h-[22px] w-[22px] fill-none stroke-current" strokeWidth="1.5" strokeLinejoin="round"><path d={path} /></svg>
+          {name}
+        </button>
+      ))}
+    </nav>
+  );
+}

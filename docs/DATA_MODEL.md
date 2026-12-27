@@ -1,6 +1,6 @@
 # House Studio: Data Model and Geometry Rules
 
-Status: **approved 2026-12-27**. Types are shown as a specification. Field names may be refined in Phase 0, and this file will be updated to match.
+Status: **approved 2026-12-27**. Types are shown as a specification. The schema in `packages/model/src/schema.ts` matches it.
 
 ## 1. Units, axes and precision
 
@@ -114,7 +114,7 @@ The save revision and last-changed time belong to the stored record, not the pro
 
 ## 3. Invariants
 
-Checked after every command and on every load. Rules 5 to 7 need wall-join geometry and are added in Phase 1 with the first wall commands.
+Checked after every command and on every load.
 
 1. Every reference points to an existing entity on the same floor.
 2. Every vertex is used by at least one wall.
@@ -204,10 +204,10 @@ Reported values: **net area** and **net perimeter** (inside wall faces, ignoring
 
 Boundaries are derived, but a name and later a floor finish belong to the user. A `RoomRecord` carries them, and is matched again after each command:
 
-1. Score each detected room against each record by shared boundary walls, counting both parts of a split wall as the original.
-2. Assign best scores first. Ties go to the room containing the record's anchor, then to the larger area, then to the lower ID.
+1. Score each detected room against each record by shared boundary walls, counting both parts of a split wall as the original. A pair counts only if the room contains the record's anchor or shares at least half of the record's walls.
+2. Assign best scores first. Ties go to the room containing the record's anchor, then to the larger area, then to the record whose room was larger before, then to the lower ID.
 3. An unmatched detected room gets a new record with a default name such as "Room 3".
-4. An unmatched record is kept but inactive. If the boundary closes again, the name returns.
+4. An unmatched record is kept but inactive if the user named it. If the boundary closes again, the name returns. A record that still has its default name is removed.
 
 | Case | Result |
 | --- | --- |

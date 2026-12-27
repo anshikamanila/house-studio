@@ -1,14 +1,17 @@
 import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 import {
-  HISTORY_LIMIT, copyName, copyProject, createProject, execute, findViolations, formatLength, parseLength,
-  readProject, redo, run, startHistory, undo, upgrade, type Command, type FloorId, type Project,
+  HISTORY_LIMIT, copyName, copyProject, createProject, findViolations, formatLength, parseLength,
+  readProject, redo, run as runCommand, startHistory, undo, upgrade, execute as executeCommand, type Command, type FloorId, type Project,
 } from './index.ts';
 
 const counter = () => {
   let n = 0;
   return () => String((n += 1));
 };
+const ids = counter();
+const run = (history: Parameters<typeof runCommand>[0], next: Command) => runCommand(history, next, ids);
+const execute = (project: Project, next: Command) => executeCommand(project, next, ids);
 const now = new Date('2026-01-02T03:04:05.000Z');
 const make = () => createProject({ name: 'Test house', now, unique: counter() });
 const FLOOR: FloorId = 'floor_1';
@@ -149,7 +152,7 @@ describe('invariants', () => {
     ['short wall', (f) => { f.vertices.vertex_b = { id: 'vertex_b', x: 5, y: 0 }; }, /shorter/],
     ['duplicate wall', (f) => { f.walls.wall_b = { id: 'wall_b', startId: 'vertex_b', endId: 'vertex_a', thickness: 100, height: 2700 }; }, /same corners/],
     ['missing host wall', (f) => { f.walls = {}; f.vertices = {}; }, /missing wall/],
-    ['opening too tall', (f) => { f.openings.opening_b = { id: 'opening_b', wallId: 'wall_a', kind: 'window', offset: 2000, width: 1000, height: 1800, sill: 1000 }; }, /taller/],
+    ['opening too tall', (f) => { f.openings.opening_b = { id: 'opening_b', wallId: 'wall_a', kind: 'window', offset: 2000, width: 1000, height: 1800, sill: 1000 }; }, /higher/],
     ['overlapping openings', (f) => { f.openings.opening_b = { id: 'opening_b', wallId: 'wall_a', kind: 'window', offset: 1399, width: 1000, height: 1200, sill: 900 }; }, /overlap/],
     ['missing image', (f) => { f.underlay = { assetId: 'asset_x', origin: { x: 0, y: 0 }, mmPerPixel: 1, rotation: 0, calibrated: false, opacity: 1, visible: true, locked: false }; }, /missing file/],
     ['wrong key', (f) => { f.rooms.room_a = { id: 'room_b', name: 'A', boundary: [], anchor: { x: 0, y: 0 } }; }, /wrong ID/],

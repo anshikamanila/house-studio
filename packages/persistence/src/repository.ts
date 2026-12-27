@@ -1,4 +1,4 @@
-import type { AssetId, Project, ProjectId, ReadResult } from '@house/model';
+import { drawThumbnail, type AssetId, type Project, type ProjectId, type ReadResult, type Thumbnail } from '@house/model';
 
 export interface ProjectSummary {
   id: ProjectId;
@@ -6,6 +6,8 @@ export interface ProjectSummary {
   createdAt: string;
   updatedAt: string;
   floorCount: number;
+  /** Missing from summaries saved before Phase 1. */
+  thumbnail?: Thumbnail | null;
 }
 
 export type LoadResult =
@@ -33,12 +35,17 @@ export interface ProjectRepository {
   load(id: ProjectId): Promise<LoadResult>;
   /** `expectedRevision` is the revision the change is based on, or 0 for a new project. */
   save(project: Project, expectedRevision: number): Promise<SaveResult>;
-  /** Stores a new project together with copies of another project's images. */
-  saveCopy(copy: Project, imagesFrom: ProjectId): Promise<SaveResult>;
+  /** Stores a new project together with its images, copied from another project or given directly. */
+  saveCopy(copy: Project, images: ProjectId | StoredAsset[]): Promise<SaveResult>;
   /** Removes a project and its images. */
   remove(id: ProjectId): Promise<void>;
   putAsset(projectId: ProjectId, asset: StoredAsset): Promise<void>;
   getAsset(projectId: ProjectId, id: AssetId): Promise<StoredAsset | null>;
+  /**
+   * Removes images the project no longer uses. Only images stored before `before` are removed, because
+   * another tab may have added one that its project does not mention yet.
+   */
+  pruneAssets(projectId: ProjectId, keep: AssetId[], before: Date): Promise<void>;
 }
 
 export interface ProjectRecord {
@@ -54,6 +61,7 @@ export function summarise(project: Project, now: Date): ProjectSummary {
     createdAt: project.createdAt,
     updatedAt: now.toISOString(),
     floorCount: project.floorOrder.length,
+    thumbnail: drawThumbnail(project),
   };
 }
 

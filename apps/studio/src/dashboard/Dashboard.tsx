@@ -1,10 +1,11 @@
-import type { ProjectSummary } from '@house/persistence';
+import { BACKUP_EXTENSION, type ProjectSummary } from '@house/persistence';
 import { useCallback, useEffect, useState } from 'react';
 import { navigate, projectHash } from '../app/router.ts';
 import { describeError, repository } from '../app/services.ts';
 import { Button, Dialog, DialogActions, ErrorText } from '../ui/controls.tsx';
+import { FilePicker } from '../ui/FilePicker.tsx';
 import { ThemeButton } from '../ui/ThemeButton.tsx';
-import { createNew, duplicate, remove, rename } from './actions.ts';
+import { backUp, createNew, duplicate, importBackup, openSample, remove, rename } from './actions.ts';
 import { NameDialog } from './NameDialog.tsx';
 
 type List = { status: 'loading' } | { status: 'ready'; projects: ProjectSummary[] } | { status: 'failed'; reason: string };
@@ -38,12 +39,27 @@ export function Dashboard() {
 
   const close = () => { setOpen(null); };
 
+  const goTo = (id: ProjectSummary['id']) => {
+    void navigator.storage.persist().catch(() => false); // the dashboard reports the outcome
+    navigate(projectHash(id));
+  };
+
   const onCreate = async (name: string) => {
     const result = await createNew(name);
     if (!result.ok) return result.message;
-    void navigator.storage.persist().catch(() => false); // the dashboard reports the outcome
-    navigate(projectHash(result.value));
+    goTo(result.value);
     return null;
+  };
+
+  const openOr = async (work: ReturnType<typeof openSample>) => {
+    const result = await work;
+    if (result.ok) goTo(result.value);
+    else setMessage({ tone: 'error', text: result.message });
+  };
+
+  const onBackUp = async (project: ProjectSummary) => {
+    const result = await backUp(project.id);
+    setMessage(result.ok ? { tone: 'info', text: `Saved “${result.value}” to your downloads.` } : { tone: 'error', text: result.message });
   };
 
   const onDuplicate = async (project: ProjectSummary) => {
@@ -53,16 +69,20 @@ export function Dashboard() {
   };
 
   return (
-    <div className="grid min-h-screen grid-cols-[264px_1fr]">
-      <header className="flex flex-col justify-between border-r border-rule p-8">
-        <h1 className="text-[34px] leading-[1.02] font-semibold tracking-[-0.025em]">House<br />Studio</h1>
-        <div className="-ml-3"><ThemeButton /></div>
+    <div className="flex min-h-screen flex-col lg:grid lg:grid-cols-[264px_1fr]">
+      <header className="chrome flex items-center justify-between px-6 py-4 lg:flex-col lg:items-start lg:p-8">
+        <h1 className="text-2xl leading-[1.02] font-semibold tracking-[-0.025em] lg:text-[34px]">House <br className="hidden lg:inline" />Studio</h1>
+        <div className="-mr-3 lg:mr-0 lg:-ml-3"><ThemeButton /></div>
       </header>
 
-      <main className="bg-sheet px-12 pt-8 pb-16">
-        <div className="mb-8 flex items-center justify-between gap-6">
+      <main className="grow bg-sheet px-6 pt-8 pb-16 lg:px-12">
+        <div className="mb-8 flex flex-wrap items-center justify-between gap-x-6 gap-y-4">
           <h2 className="text-2xl font-semibold tracking-[-0.01em]">Projects</h2>
-          <Button variant="primary" onClick={() => { setOpen({ dialog: 'new' }); }}>New project</Button>
+          <div className="flex gap-2">
+            <FilePicker label="Import backup" accept={BACKUP_EXTENSION} onPick={(file) => openOr(importBackup(file))} />
+            <Button onClick={() => void openOr(openSample())}>Open sample</Button>
+            <Button variant="primary" onClick={() => { setOpen({ dialog: 'new' }); }}>New project</Button>
+          </div>
         </div>
 
         <div role="status">{message?.tone === 'info' && <p className="mb-4">{message.text}</p>}</div>
@@ -81,26 +101,29 @@ export function Dashboard() {
           <table className="w-full border-collapse text-left">
             <thead>
               <tr className="border-b border-control-line text-sm text-ink-soft [&>th]:pb-2 [&>th]:font-medium">
+                <th scope="col" className="w-32"><span className="sr-only">Plan</span></th>
                 <th scope="col">Name</th>
-                <th scope="col" className="w-24">Floors</th>
-                <th scope="col" className="w-36">Created</th>
-                <th scope="col" className="w-52">Last changed</th>
-                <th scope="col" className="w-64"><span className="sr-only">Actions</span></th>
+                <th scope="col" className="hidden w-20 xl:table-cell">Floors</th>
+                <th scope="col" className="hidden w-32 xl:table-cell">Created</th>
+                <th scope="col" className="w-32 xl:w-48">Last changed</th>
+                <th scope="col" className="w-[186px] xl:w-[340px]"><span className="sr-only">Actions</span></th>
               </tr>
             </thead>
             <tbody>
               {list.projects.map((project) => (
                 <tr key={project.id} className="border-b border-rule [&>td]:py-3">
+                  <td>{project.thumbnail && <PlanThumbnail thumbnail={project.thumbnail} />}</td>
                   <td className="max-w-0 pr-6">
-                    <a href={projectHash(project.id)} className="block truncate text-lg font-medium underline-offset-4 hover:underline">{project.name}</a>
+                    <a href={projectHash(project.id)} title={project.name} className="line-clamp-2 text-lg break-words font-medium underline-offset-4 hover:underline">{project.name}</a>
                   </td>
-                  <td>{project.floorCount}</td>
-                  <td>{date.format(new Date(project.createdAt))}</td>
-                  <td>{dateTime.format(new Date(project.updatedAt))}</td>
+                  <td className="hidden xl:table-cell">{project.floorCount}</td>
+                  <td className="hidden xl:table-cell">{date.format(new Date(project.createdAt))}</td>
+                  <td className="pr-3">{dateTime.format(new Date(project.updatedAt))}</td>
                   <td>
-                    <div className="-mr-3 flex justify-end">
+                    <div className="-mr-3 flex flex-wrap justify-end">
                       <Button variant="quiet" aria-label={`Rename ${project.name}`} onClick={() => { setOpen({ dialog: 'rename', project }); }}>Rename</Button>
                       <Button variant="quiet" aria-label={`Duplicate ${project.name}`} onClick={() => void onDuplicate(project)}>Duplicate</Button>
+                      <Button variant="quiet" aria-label={`Back up ${project.name}`} onClick={() => void onBackUp(project)}>Back up</Button>
                       <Button variant="quiet" aria-label={`Delete ${project.name}`} onClick={() => { setOpen({ dialog: 'delete', project }); }}>Delete</Button>
                     </div>
                   </td>
@@ -110,7 +133,7 @@ export function Dashboard() {
           </table>
         )}
         {list.status === 'ready' && list.projects.length > 0 && mayBeCleared && (
-          <p className="mt-6 max-w-[70ch] text-sm text-ink-soft">Projects are saved only in this browser. It may clear them if the computer runs low on space, or if you clear its site data.</p>
+          <p className="mt-6 max-w-[70ch] text-sm text-ink-soft">Projects are saved only in this browser. It may clear them if the computer runs low on space, or if you clear its site data. Use Back up to keep a copy.</p>
         )}
       </main>
 
@@ -142,6 +165,15 @@ export function Dashboard() {
         />
       )}
     </div>
+  );
+}
+
+function PlanThumbnail({ thumbnail }: { thumbnail: NonNullable<ProjectSummary['thumbnail']> }) {
+  return (
+    <svg aria-hidden viewBox={thumbnail.viewBox} className="h-16 w-24 bg-paper">
+      <path d={thumbnail.walls} className="fill-wall" />
+      <path d={thumbnail.openings} className="fill-paper" />
+    </svg>
   );
 }
 

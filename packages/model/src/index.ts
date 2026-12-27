@@ -5,5 +5,12 @@ export * from './history.ts';
 export * from './ids.ts';
 export * from './invariants.ts';
 export * from './read.ts';
+export * from './refusal.ts';
+export * from './rooms.ts';
+export * from './sample.ts';
 export * from './schema.ts';
+export * from './thumbnail.ts';
+export {
+  canJoinAt, planLengthChange, positionAlong, type WallEnd, type WallMeasure,
+} from './topology.ts';
 export * from './units.ts';

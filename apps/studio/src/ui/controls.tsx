@@ -2,7 +2,7 @@ import { useEffect, useId, useRef, useState, type ComponentProps, type ReactNode
 
 const VARIANTS = {
   primary: 'bg-olive text-on-olive hover:opacity-90',
-  outline: 'border border-control-line hover:bg-olive-wash',
+  outline: 'border border-control-line bg-paper hover:bg-olive-wash',
   quiet: 'hover:bg-olive-wash',
   danger: 'border border-danger text-danger hover:bg-olive-wash',
 };
@@ -35,8 +35,9 @@ export function Dialog({ title, onClose, children }: { title: string; onClose: (
         onClose();
       }}
       onClose={() => {
+        // This event arrives late. If the dialog is open again (StrictMode mounts twice), it is out of date.
+        if (!ref.current || ref.current.open) return;
         // Browsers close a dialog on repeated Escape even if that was prevented. Reopen it if it is still needed.
-        if (!ref.current) return;
         onClose();
         setTimeout(() => {
           if (ref.current && !ref.current.open) ref.current.showModal();
@@ -56,7 +57,7 @@ export const ErrorText = ({ id, children }: { id?: string; children: ReactNode }
   <p id={id} role="alert" className="mt-1.5 text-sm text-danger">{children}</p>
 );
 
-export const inputClass = 'h-9 w-full rounded border border-control-line bg-sheet px-2.5 text-ink aria-invalid:border-danger';
+export const inputClass = 'h-9 w-full rounded border border-control-line bg-paper px-2.5 text-ink aria-invalid:border-danger';
 
 /**
  * A text field that applies its value on Enter or when it loses focus, and restores it on Escape.

@@ -2,7 +2,7 @@
 
 Browser-based architectural planning and interior design application. Desktop first, local first.
 
-**Current state: Phase 0 is complete. Phase 1 (2D geometry) is next.** The log in `docs/ROADMAP.md` lists known limitations.
+**Current state: Phases 0 and 1 (2D geometry) are complete. Phase 2 (floors and versions) is next.** The log in `docs/ROADMAP.md` lists known limitations.
 
 ## Read first
 
@@ -17,7 +17,7 @@ If code and documents disagree, stop and resolve it. Do not let them drift.
 ## Rules that must hold
 
 1. There is one canonical project model. Konva nodes and Three.js meshes are outputs and are never read as project data.
-2. Every project change goes through `execute(project, command)`. No other code changes a project.
+2. Every project change goes through `execute(project, command, unique)`. No other code changes a project.
 3. Lengths are millimetres. Convert units only when displaying or parsing input.
 4. Entity IDs are stable. Openings reference a host wall and use wall-local coordinates.
 5. Rooms are derived from closed boundaries. Never store a room's polygon or area as data.
@@ -51,11 +51,14 @@ Do not add controls that do nothing, "coming soon" items, hardcoded results or i
 
 ## Where things are
 
-- `packages/geometry`: tolerances and rounding; geometry maths from Phase 1
-- `packages/model`: schema, commands, history, reading stored files
-- `packages/persistence`: repository interface, IndexedDB and in-memory versions
+- `packages/geometry`: tolerances, wall joins, room detection, snapping, hit testing. Start at `deriveFloor` in `floor.ts`
+- `packages/model`: schema, commands, wall topology, room identity, history, reading stored files
+- `packages/persistence`: repository interface, IndexedDB and in-memory versions, backup files, image checks
+- `apps/studio/src/plan2d`: `editor.ts` (tools, no DOM), `draw.ts` (canvas drawing), `PlanCanvas.tsx` (input)
+- `apps/studio/src/inspector`: property panels
 - `apps/studio/src/state`: open-project session and autosave
-- `apps/studio/e2e`: browser tests
+- `apps/studio/e2e`: browser tests; `helpers.ts` draws by plan coordinates and reads saved data
+- `tests/tools/large-plan.ts`: 312 walls and 100 doors, for measuring speed
 
 ## Conventions
 

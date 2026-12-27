@@ -46,6 +46,13 @@ Goal: an accurate plan can be drawn or traced, edited and trusted.
 | 1.8 | Sample project, project file backup (D3), dashboard thumbnails |
 | 1.9 | Hardening: property tests, performance measurement, browser tests |
 
+Concrete plan, written after inspecting the Phase 0 code:
+
+- `execute` gains an ID source, because splitting a wall creates entities. Room identity is updated as a second step inside the same command, so one undo covers both.
+- Hit testing and snapping are pure functions in `geometry`. Konva draws, and receives no events.
+- The canvas draws from `deriveFloor` in a few shapes, not one node per wall, to stay fast on large plans.
+- `saveCopy` accepts images directly, which backup import and recovery from a deleted project both need.
+
 Exit gate: AT-1xx cases, with the performance targets measured and recorded. **3D work does not start until this gate passes.**
 
 ## Later phases
@@ -70,6 +77,7 @@ Basic lighting needed to see the 3D scene arrives in Phase 3. Phase 7 adds user-
 | --- | --- | --- | --- |
 | 2026-12-27 | Planning | Six planning documents written and approved | |
 | 2026-12-27 | 0 | Project model, commands, undo/redo, local storage, dashboard, project page with autosave, conflict handling, light and dark modes. AT-001 to AT-014 pass; browser tests pass in Chromium and WebKit | See below |
+| 2026-12-27 | 1 | Walls, rooms, doors and windows drawn, edited and measured on a 2D canvas; typed dimensions, snapping, undo; image import with scale calibration; sample project, backup files, dashboard thumbnails. AT-101 to AT-166 pass; browser tests pass in Chromium and WebKit | See below |
 
 ### Phase 0 limitations
 
@@ -78,3 +86,35 @@ Basic lighting needed to see the 3D scene arrives in Phase 3. Phase 7 adds user-
 - Projects exist only in the browser that made them until backup files arrive in Phase 1. The dashboard says so when the browser has not granted persistent storage.
 - If a project with images is deleted in another tab, "Save as a copy" cannot recover the images. This matters once images can be imported, so step 1.7 must handle it.
 - Firefox is supported but not covered by automated tests.
+
+Backup files and image recovery were resolved in Phase 1.
+
+### Phase 1 measurements (AT-164)
+
+312 walls and 100 doors, on the development Mac:
+
+| Measure | Result | Target |
+| --- | --- | --- |
+| Moving a corner, whole command | median 4.2 ms, 95th percentile 7.2 ms | under 50 ms |
+| Frame time while dragging, zooming, panning and hovering | 95th percentile 16.7 ms (every frame on time at 60 Hz) | no missed frames |
+
+Frame times were measured in headless Chromium at 1440 x 900. The browser caps frames at 60 Hz, so spare time per frame was not measured.
+
+### Phase 1 limitations
+
+- Walls are straight. Room dividers without a wall are not available.
+- One floor per project. Floor management is Phase 2.
+- Lengths are in mm, cm or m. Feet and inches were left out by decision D2.
+- Plan images can be PNG, JPEG or WebP, not PDF, and cannot be rotated in the interface.
+- Drawing needs a pointer. Existing walls, rooms and openings can be selected and edited by keyboard through the inspector.
+- One item can be selected at a time. There is no copy and paste.
+- Dimension labels can overlap in very small rooms. "Dimensions" in the bottom bar hides them.
+- The layout is designed for 1280 x 720 and stays usable down to 720 x 600. Smaller windows show a notice.
+- The main script is over Vite's 500 kB warning size. Splitting it should be considered when 3D adds Three.js.
+- Undo history is still lost when a project is closed, and Firefox is still not covered by automated tests.
+
+### After Phase 1
+
+- Fixed: dialogs closed themselves on the development server, so New project, Rename and Delete did nothing there. The browser tests ran only against the production build. `dev-server.spec.ts` now covers the development server.
+- The layout now fits windows down to 720 x 600. It was cut off below about 1280 wide.
+- Colours reworked for contrast: charcoal frame, ivory panels, near-white drawing sheet.

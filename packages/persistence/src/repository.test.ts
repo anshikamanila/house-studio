@@ -1,8 +1,8 @@
 import 'fake-indexeddb/auto';
-import { copyProject, createProject, type Project } from '@house/model';
+import { copyProject, createProject, createSample, execute, type Project } from '@house/model';
 import { openDB } from 'idb';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { IndexedDbRepository, MemoryRepository, type ProjectRepository } from './index.ts';
+import { IndexedDbRepository, MemoryRepository, imageType, readBackup, writeBackup, type ProjectRepository } from './index.ts';
 
 let serial = 0;
 const unique = () => String((serial += 1));
@@ -77,6 +77,71 @@ describe.each([
     await repo.remove(original.id);
     expect(await read(repo, original.id)).toBeNull();
     expect(await read(repo, copy.id)).toBe('plan');
+  });
+
+  it('stores a new project with images given directly', async () => {
+    const project = make();
+    await repo.saveCopy(project, [image('direct')]);
+    expect(await read(repo, project.id)).toBe('direct');
+  });
+
+  it('prunes only unused images older than the limit', async () => {
+    const project = make();
+    await repo.putAsset(project.id, image('plan'));
+    await repo.pruneAssets(project.id, [], new Date(0));
+    expect(await read(repo, project.id)).toBe('plan');
+    await repo.pruneAssets(project.id, ['asset_1'], new Date(1e12));
+    expect(await read(repo, project.id)).toBe('plan');
+    await repo.pruneAssets(project.id, [], new Date(1e12));
+    expect(await read(repo, project.id)).toBeNull();
+  });
+
+  it('lists a drawing of the plan', async () => {
+    await repo.save(createSample({ now: new Date(0), unique }), 0);
+    expect((await repo.list())[0]?.thumbnail?.walls).toMatch(/^M/);
+  });
+});
+
+describe('backup files', () => {
+  const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3, 250]);
+  const withImage = () => {
+    const sample = createSample({ now: new Date(0), unique });
+    const floorId = sample.floorOrder[0] ?? 'floor_none';
+    const asset = { id: 'asset_1', fileName: 'plan.png', mimeType: 'image/png', pixelWidth: 10, pixelHeight: 10, byteSize: PNG.length } as const;
+    const result = execute(sample, { type: 'image.set', floorId, asset, origin: { x: 0, y: 0 }, mmPerPixel: 5 }, unique);
+    if (!result.ok) throw new Error(result.error.message);
+    return { project: result.project, images: [{ id: asset.id, mimeType: asset.mimeType, bytes: PNG.buffer }] };
+  };
+
+  it('AT-163: restores the same project and images', () => {
+    const { project, images } = withImage();
+    const read = readBackup(writeBackup(project, images));
+    expect(read.status).toBe('ok');
+    if (read.status !== 'ok') return;
+    expect(read.project).toEqual(project);
+    expect(read.images.map((each) => ({ ...each, bytes: [...new Uint8Array(each.bytes)] }))).toEqual([{ id: 'asset_1', mimeType: 'image/png', bytes: [...PNG] }]);
+  });
+
+  it('refuses files that are not complete backups', () => {
+    const { project, images } = withImage();
+    const good = JSON.parse(writeBackup(project, images)) as { images: { data: string }[] };
+    const first = good.images[0];
+    const bad = [
+      'not json', '[]', '{}', JSON.stringify(project), JSON.stringify({ ...good, images: [] }),
+      JSON.stringify({ ...good, images: [{ ...first, data: '***' }] }), JSON.stringify({ ...good, images: [{ ...first, data: btoa('GIF89a') }] }),
+      JSON.stringify({ ...good, project: { ...project, floors: {} } }),
+    ];
+    for (const text of bad) expect(readBackup(text).status, text.slice(0, 60)).toBe('corrupt');
+    expect(readBackup(JSON.stringify({ ...good, version: 2 })).status).toBe('newer-version');
+    expect(readBackup(JSON.stringify({ ...good, project: { ...project, schemaVersion: 7 } })).status).toBe('newer-version');
+  });
+
+  it('recognises images by content', () => {
+    expect(imageType(PNG)).toBe('image/png');
+    expect(imageType(new Uint8Array([0xff, 0xd8, 0xff, 0xe0]))).toBe('image/jpeg');
+    expect(imageType(new TextEncoder().encode('RIFF1234WEBPVP8 '))).toBe('image/webp');
+    expect(imageType(new TextEncoder().encode('GIF89a'))).toBeNull();
+    expect(imageType(new TextEncoder().encode('<svg xmlns='))).toBeNull();
   });
 });
 

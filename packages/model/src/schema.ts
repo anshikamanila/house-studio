@@ -70,7 +70,7 @@ const floor = z.strictObject({
   underlay: underlay.nullable(),
 });
 
-const asset = z.strictObject({
+export const assetSchema = z.strictObject({
   id: assetId,
   fileName: z.string(),
   mimeType: z.string(),
@@ -87,7 +87,7 @@ export const projectSchema = z.strictObject({
   settings,
   floorOrder: z.array(floorId).min(1),
   floors: z.record(floorId, floor),
-  assets: z.record(assetId, asset),
+  assets: z.record(assetId, assetSchema),
 });
 
 export type Project = z.infer<typeof projectSchema>;
@@ -97,4 +97,4 @@ export type Wall = z.infer<typeof wall>;
 export type Opening = z.infer<typeof opening>;
 export type RoomRecord = z.infer<typeof room>;
 export type Underlay = z.infer<typeof underlay>;
-export type AssetMeta = z.infer<typeof asset>;
+export type AssetMeta = z.infer<typeof assetSchema>;

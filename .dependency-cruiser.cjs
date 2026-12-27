@@ -2,7 +2,7 @@
 const only = (name, allowed) => ({
   name: `${name}-imports`,
   severity: 'error',
-  from: { path: `^packages/${name}/`, pathNot: '\\.test\\.ts$' },
+  from: { path: `^packages/${name}/`, pathNot: '(\\.test|fuzz)\\.ts$' },
   to: { pathNot: [`^packages/${name}/`, ...allowed] },
 });
 const npm = (name) => `node_modules/${name}/`;

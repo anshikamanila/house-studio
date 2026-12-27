@@ -1,4 +1,5 @@
-import { EPS_LENGTH, MIN_WALL_LENGTH } from '@house/geometry';
+import { EPS_LENGTH, MIN_WALL_LENGTH, deriveFloor, findWallConflict } from '@house/geometry';
+import type { OpeningId } from './ids.ts';
 import type { Floor, Project } from './schema.ts';
 
 export interface Violation {
@@ -8,8 +9,6 @@ export interface Violation {
 
 /**
  * Checks rules that the schema cannot express. Numbers refer to docs/DATA_MODEL.md section 3.
- * Rules 5 to 7 (crossings, wall angles, usable opening range) need wall-join geometry and
- * arrive with the wall commands in Phase 1.
  */
 export function findViolations(project: Project): Violation[] {
   const found: Violation[] = [];
@@ -23,12 +22,40 @@ export function findViolations(project: Project): Violation[] {
   checkKeys(project.assets, add);
   checkKeys(project.floors, add);
   for (const [, floor] of floors) {
-    checkFloor(floor, add);
+    found.push(...floorViolations(floor));
     if (floor.underlay && !project.assets[floor.underlay.assetId]) {
       add('A floor-plan image refers to a missing file.', floor.id, floor.underlay.assetId);
     }
   }
   return found;
+}
+
+const checked = new WeakMap<Floor, Violation[]>();
+
+function floorViolations(floor: Floor): Violation[] {
+  let found = checked.get(floor);
+  if (found) return found;
+  found = [];
+  const list = found;
+  checkFloor(floor, (message, ...entityIds) => list.push({ message, entityIds }));
+  if (found.length === 0) checkGeometry(floor, (message, ...entityIds) => list.push({ message, entityIds }));
+  checked.set(floor, found);
+  return found;
+}
+
+/** Rules that depend on where walls meet. Runs only once references are known to be sound. */
+function checkGeometry(floor: Floor, add: Add) {
+  const conflict = findWallConflict(floor);
+  if (conflict) {
+    add(conflict.kind === 'angle' ? 'Two walls would meet at too sharp an angle.' : 'Walls would cross or touch without a corner.', ...conflict.walls); // rules 5, 6
+    return;
+  }
+  const { openings } = deriveFloor(floor);
+  for (const { id, wall, offset, width } of openings.values()) {
+    if (offset >= wall.usable.from - EPS_LENGTH && offset + width <= wall.usable.to + EPS_LENGTH) continue;
+    const kind = floor.openings[id as OpeningId]?.kind ?? 'opening';
+    add(`A ${kind} would not fit in its wall.`, id); // rule 7
+  }
 }
 
 type Add = (message: string, ...entityIds: string[]) => void;
@@ -72,7 +99,7 @@ function checkFloor(floor: Floor, add: Add) {
       continue;
     }
     if (opening.sill + opening.height > wall.height + EPS_LENGTH) {
-      add('A door or window is taller than its wall allows.', opening.id, wall.id); // rule 9
+      add(`A ${opening.kind} would be higher than its wall.`, opening.id); // rule 9
     }
     const spans = byWall.get(wall.id) ?? [];
     spans.push({ id: opening.id, from: opening.offset, to: opening.offset + opening.width });
@@ -82,7 +109,7 @@ function checkFloor(floor: Floor, add: Add) {
     spans.sort((a, b) => a.from - b.from);
     spans.forEach((span, index) => {
       const next = spans[index + 1];
-      if (next && next.from < span.to - EPS_LENGTH) add('Two openings overlap.', span.id, next.id); // rule 8
+      if (next && next.from < span.to - EPS_LENGTH) add('Two openings would overlap.', span.id, next.id); // rule 8
     });
   }
 }

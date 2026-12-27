@@ -1,5 +1,5 @@
 {
   "extends": "./tsconfig.base.json",
   "compilerOptions": { "lib": ["ES2023", "DOM"], "types": ["node"] },
-  "include": ["*.config.ts", "tests/*.ts", "apps/studio/e2e"]
+  "include": ["*.config.ts", "tests/*.ts", "tests/tools", "apps/studio/e2e"]
 }

@@ -1,0 +1,296 @@
+import {
+  EPS_LENGTH, MERGE_DISTANCE, MIN_WALL_LENGTH, along, cross, deriveStructure, distance, dot, leftOf, meetLines, nearest,
+  nearestOnSegment, roundToStore, segmentsCross, subtract, unit, type Point,
+} from '@house/geometry';
+import { current, type Draft } from 'immer';
+import type { UniqueSource, VertexId, WallId } from './ids.ts';
+import { Refusal } from './refusal.ts';
+import type { Floor, Opening, Wall } from './schema.ts';
+
+export type FloorDraft = Draft<Floor>;
+
+export interface EditContext {
+  unique: UniqueSource;
+  /** Walls created from, or absorbed into, another wall. Lets rooms recognise their boundary. */
+  lineage: Map<string, string>;
+}
+
+const PARALLEL = 1e-3; // sine of the angle below which two walls count as parallel
+const rounded = (p: Point) => ({ x: roundToStore(p.x), y: roundToStore(p.y) });
+export const nameOf = (opening: Opening) => (opening.kind === 'door' ? 'door' : 'window');
+
+export function getWall(floor: FloorDraft, id: WallId) {
+  const wall = floor.walls[id];
+  if (!wall) throw new Refusal('not-found', 'That wall no longer exists.', [id]);
+  return wall;
+}
+
+export function getVertex(floor: FloorDraft, id: VertexId) {
+  const vertex = floor.vertices[id];
+  if (!vertex) throw new Refusal('not-found', 'That corner no longer exists.', [id]);
+  return vertex;
+}
+
+const ends = (floor: FloorDraft, wall: Wall) => ({ start: getVertex(floor, wall.startId), end: getVertex(floor, wall.endId) });
+const lengthOf = (floor: FloorDraft, wall: Wall) => {
+  const { start, end } = ends(floor, wall);
+  return distance(start, end);
+};
+const directionOf = (floor: FloorDraft, wall: Wall) => {
+  const { start, end } = ends(floor, wall);
+  return unit(subtract(end, start));
+};
+const wallsAt = (floor: FloorDraft, id: VertexId) => Object.values(floor.walls).filter((wall) => wall.startId === id || wall.endId === id);
+const openingsOn = (floor: FloorDraft, id: WallId) => Object.values(floor.openings).filter((opening) => opening.wallId === id);
+
+/** Adds a wall, connecting it to everything it meets and skipping parts where a wall already stands. */
+export function addWall(ctx: EditContext, floor: FloorDraft, from: Point, to: Point, thickness: number, height: number): number {
+  if (distance(from, to) < MIN_WALL_LENGTH - EPS_LENGTH) throw new Refusal('invalid-value', `A wall must be at least ${MIN_WALL_LENGTH} mm long.`);
+  const startId = vertexAt(ctx, floor, from);
+  const endId = vertexAt(ctx, floor, to);
+  const start = { ...getVertex(floor, startId) };
+  const end = { ...getVertex(floor, endId) };
+
+  const stops: { id: VertexId; at: number }[] = [{ id: startId, at: 0 }, { id: endId, at: distance(start, end) }];
+  const onLine = new Set<VertexId>([startId, endId]);
+  for (const vertex of Object.values(floor.vertices)) {
+    if (onLine.has(vertex.id)) continue;
+    const { gap, from: at } = nearestOnSegment(vertex, start, end);
+    if (gap > MERGE_DISTANCE) continue;
+    onLine.add(vertex.id);
+    stops.push({ id: vertex.id, at });
+  }
+  for (const wall of Object.values(floor.walls)) {
+    if (onLine.has(wall.startId) || onLine.has(wall.endId)) continue;
+    const other = ends(floor, wall);
+    if (!segmentsCross(start, end, other.start, other.end)) continue;
+    const point = meetLines(start, subtract(end, start), other.start, subtract(other.end, other.start));
+    if (!point) continue;
+    stops.push({ id: splitWall(ctx, floor, wall.id, point), at: distance(start, point) });
+  }
+
+  stops.sort((a, b) => a.at - b.at);
+  let added = 0;
+  stops.forEach((stop, index) => {
+    const next = stops[index + 1];
+    if (!next || wallsAt(floor, stop.id).some((wall) => wall.startId === next.id || wall.endId === next.id)) return;
+    const id: WallId = `wall_${ctx.unique()}`;
+    floor.walls[id] = { id, startId: stop.id, endId: next.id, thickness: roundToStore(thickness), height: roundToStore(height) };
+    added += 1;
+  });
+  return added;
+}
+
+/** Finds or creates the vertex for a point, joining an existing corner or wall if the point is on one. */
+function vertexAt(ctx: EditContext, floor: FloorDraft, point: Point): VertexId {
+  const corner = nearest(Object.values(floor.vertices), (vertex) => distance(vertex, point), MERGE_DISTANCE);
+  if (corner) return corner.id;
+  const wall = wallNear(floor, point);
+  if (wall) {
+    const { start, end } = ends(floor, wall);
+    return splitWall(ctx, floor, wall.id, nearestOnSegment(point, start, end).point);
+  }
+  return createVertex(ctx, floor, point);
+}
+
+function wallNear(floor: FloorDraft, point: Point, ignore?: VertexId) {
+  const candidates = Object.values(floor.walls).filter((wall) => wall.startId !== ignore && wall.endId !== ignore);
+  return nearest(candidates, (wall) => {
+    const { start, end } = ends(floor, wall);
+    return nearestOnSegment(point, start, end).gap;
+  }, MERGE_DISTANCE);
+}
+
+function createVertex(ctx: EditContext, floor: FloorDraft, point: Point): VertexId {
+  const id: VertexId = `vertex_${ctx.unique()}`;
+  floor.vertices[id] = { id, ...rounded(point) };
+  return id;
+}
+
+/** Splits a wall. The part with the original start keeps the ID; openings go with the part they are in. */
+function splitWall(ctx: EditContext, floor: FloorDraft, wallId: WallId, at: Point | VertexId): VertexId {
+  const wall = getWall(floor, wallId);
+  const { start } = ends(floor, wall);
+  const length = lengthOf(floor, wall);
+  const u = distance(start, typeof at === 'string' ? getVertex(floor, at) : at);
+  if (u < MIN_WALL_LENGTH || length - u < MIN_WALL_LENGTH) {
+    throw new Refusal('blocked', 'That point is too close to an existing corner. Use the corner itself.', [wallId]);
+  }
+  const vertexId = typeof at === 'string' ? at : createVertex(ctx, floor, at);
+  const id: WallId = `wall_${ctx.unique()}`;
+  for (const opening of openingsOn(floor, wallId)) {
+    if (opening.offset + opening.width <= u + EPS_LENGTH) continue;
+    if (opening.offset < u - EPS_LENGTH) {
+      throw new Refusal('blocked', `A ${nameOf(opening)} is in the way. Move or delete it first.`, [opening.id]);
+    }
+    opening.wallId = id;
+    opening.offset = roundToStore(Math.max(0, opening.offset - u));
+  }
+  floor.walls[id] = { ...wall, id, startId: vertexId };
+  wall.endId = vertexId;
+  ctx.lineage.set(id, wallId);
+  return vertexId;
+}
+
+/** Moves vertices. On a wall with one moving end, openings keep their distance from the other end. */
+function moveVertices(floor: FloorDraft, moves: ReadonlyMap<VertexId, Point>) {
+  const before = new Map(
+    Object.values(floor.walls)
+      .filter((wall) => moves.has(wall.startId) && !moves.has(wall.endId))
+      .map((wall) => [wall.id, lengthOf(floor, wall)]),
+  );
+  for (const [id, point] of moves) Object.assign(getVertex(floor, id), rounded(point));
+  for (const opening of Object.values(floor.openings)) {
+    const old = before.get(opening.wallId);
+    if (old === undefined) continue;
+    const offset = roundToStore(opening.offset + lengthOf(floor, getWall(floor, opening.wallId)) - old);
+    if (offset < 0) throw new Refusal('invariant', `A ${nameOf(opening)} would not fit in its wall.`, [opening.id]);
+    opening.offset = offset;
+  }
+}
+
+/** Collects the vertices reached from some seeds through walls that pass a test. */
+function spread(floor: FloorDraft, seeds: VertexId[], follow: (direction: Point) => boolean): Set<VertexId> {
+  const reached = new Set(seeds);
+  const queue = [...seeds];
+  for (let id = queue.pop(); id; id = queue.pop()) {
+    for (const wall of wallsAt(floor, id)) {
+      const other = wall.startId === id ? wall.endId : wall.startId;
+      if (reached.has(other) || !follow(directionOf(floor, wall))) continue;
+      reached.add(other);
+      queue.push(other);
+    }
+  }
+  return reached;
+}
+
+const isParallel = (a: Point, b: Point) => Math.abs(cross(a, b)) < PARALLEL;
+
+export type WallMeasure = 'centre' | 'left' | 'right';
+export type WallEnd = 'start' | 'end';
+
+/**
+ * Which vertices move when a wall's length changes. Walls not parallel to the movement carry it on;
+ * parallel walls stretch. `square` is false if that would move the fixed end too, so that only one
+ * corner can move and neighbouring walls change angle.
+ */
+export function planLengthChange(floor: Floor, wallId: WallId, fixed: WallEnd): { square: boolean; moving: VertexId[] } {
+  const wall = getWall(floor, wallId);
+  const [movingId, fixedId] = fixed === 'start' ? [wall.endId, wall.startId] : [wall.startId, wall.endId];
+  const direction = directionOf(floor, wall);
+  const reached = spread(floor, [movingId], (each) => !isParallel(each, direction));
+  return reached.has(fixedId) ? { square: false, moving: [movingId] } : { square: true, moving: [...reached] };
+}
+
+export function setWallLength(floor: FloorDraft, wallId: WallId, measure: WallMeasure, length: number, fixed: WallEnd) {
+  const plain = current(floor);
+  const { square, moving } = planLengthChange(plain, wallId, fixed);
+  if (!square && measure !== 'centre') {
+    throw new Refusal('blocked', 'Changing this wall changes the angles around it, so only its centreline length can be set.', [wallId]);
+  }
+  const read = (graph: Floor) => {
+    const wall = deriveStructure(graph).walls.get(wallId);
+    return wall ? { centre: wall.centreLength, left: wall.leftLength, right: wall.rightLength }[measure] : 0;
+  };
+  const sign = fixed === 'start' ? 1 : -1;
+  const direction = directionOf(floor, getWall(floor, wallId));
+  const change = sign * (length - read(plain));
+  // Moving past the fixed end would turn the wall round.
+  if (lengthOf(floor, getWall(floor, wallId)) + sign * change < MIN_WALL_LENGTH) {
+    throw new Refusal('invalid-value', `A wall must be at least ${MIN_WALL_LENGTH} mm long.`, [wallId]);
+  }
+  moveVertices(floor, new Map(moving.map((id) => [id, along(getVertex(floor, id), direction, change)])));
+  if (Math.abs(read(current(floor)) - length) > EPS_LENGTH) {
+    throw new Refusal('blocked', 'This length cannot be set exactly here. Move the corner instead.', [wallId]);
+  }
+}
+
+/** Moves a wall sideways, together with walls that continue it in a straight line. */
+export function moveWall(floor: FloorDraft, wallId: WallId, sideways: number) {
+  const wall = getWall(floor, wallId);
+  const direction = directionOf(floor, wall);
+  const moving = spread(floor, [wall.startId, wall.endId], (each) => isParallel(each, direction));
+  moveVertices(floor, new Map([...moving].map((id) => [id, along(getVertex(floor, id), leftOf(direction), sideways)])));
+}
+
+/** Moves a corner. Dropping it on another corner merges them; dropping it on a wall joins it there. */
+export function moveVertex(ctx: EditContext, floor: FloorDraft, id: VertexId, to: Point) {
+  getVertex(floor, id);
+  const others = Object.values(floor.vertices).filter((vertex) => vertex.id !== id);
+  const target = nearest(others, (vertex) => distance(vertex, to), MERGE_DISTANCE);
+  if (target) {
+    moveVertices(floor, new Map([[id, target]]));
+    for (const wall of wallsAt(floor, id)) {
+      if (wall.startId === id) wall.startId = target.id;
+      if (wall.endId === id) wall.endId = target.id;
+      if (wall.startId === wall.endId) throw new Refusal('blocked', 'These corners are the two ends of one wall. Delete the wall instead.', [wall.id]);
+    }
+    Reflect.deleteProperty(floor.vertices, id);
+    return;
+  }
+  const wall = wallNear(floor, to, id);
+  if (!wall) {
+    moveVertices(floor, new Map([[id, to]]));
+    return;
+  }
+  const { start, end } = ends(floor, wall);
+  moveVertices(floor, new Map([[id, nearestOnSegment(to, start, end).point]]));
+  splitWall(ctx, floor, wall.id, id);
+}
+
+/** Returns the two walls that would become one if this corner were removed, or the reason they cannot. */
+function joinable(floor: FloorDraft, id: VertexId): [Draft<Wall>, Draft<Wall>] | string {
+  const [a, b, third] = wallsAt(floor, id);
+  if (!a || !b || third) return 'Only a corner between exactly two walls can be removed. Delete a wall instead.';
+  if (a.thickness !== b.thickness || a.height !== b.height) return 'These walls have different thicknesses or heights, so they cannot become one.';
+  const vertex = getVertex(floor, id);
+  const far = (wall: Wall) => getVertex(floor, wall.startId === id ? wall.endId : wall.startId);
+  const { gap, from } = nearestOnSegment(vertex, far(a), far(b));
+  return gap <= EPS_LENGTH && from > 0 ? [a, b] : 'These walls are not in a straight line, so they cannot become one.';
+}
+
+export const canJoinAt = (floor: Floor, id: VertexId) => typeof joinable(floor, id) !== 'string';
+
+/** Removes a corner in a straight run, making its two walls one. */
+export function joinAt(ctx: EditContext, floor: FloorDraft, id: VertexId) {
+  getVertex(floor, id);
+  const walls = joinable(floor, id);
+  if (typeof walls === 'string') throw new Refusal('blocked', walls, [id]);
+  const [kept, removed] = walls;
+  const [keptLength, removedLength] = [lengthOf(floor, kept), lengthOf(floor, removed)];
+  const removedFirst = kept.startId === id;
+  // True if the removed wall runs the other way, so that its openings must be turned round.
+  const reversed = removedFirst ? removed.startId === id : removed.endId === id;
+
+  if (removedFirst) for (const opening of openingsOn(floor, kept.id)) opening.offset = roundToStore(opening.offset + removedLength);
+  for (const opening of openingsOn(floor, removed.id)) {
+    const own = reversed ? removedLength - opening.offset - opening.width : opening.offset;
+    opening.offset = roundToStore(Math.max(0, own + (removedFirst ? 0 : keptLength)));
+    opening.wallId = kept.id;
+    if (reversed && opening.kind === 'door') {
+      opening.hinge = opening.hinge === 'start' ? 'end' : 'start';
+      opening.swingSide = opening.swingSide === 'left' ? 'right' : 'left';
+    }
+  }
+  const farId = removed.startId === id ? removed.endId : removed.startId;
+  if (removedFirst) kept.startId = farId;
+  else kept.endId = farId;
+  Reflect.deleteProperty(floor.walls, removed.id);
+  Reflect.deleteProperty(floor.vertices, id);
+  ctx.lineage.set(removed.id, kept.id);
+}
+
+export function deleteWall(floor: FloorDraft, id: WallId) {
+  const wall = getWall(floor, id);
+  for (const opening of openingsOn(floor, id)) Reflect.deleteProperty(floor.openings, opening.id);
+  const corners = [wall.startId, wall.endId];
+  Reflect.deleteProperty(floor.walls, id);
+  for (const corner of corners) {
+    if (wallsAt(floor, corner).length === 0) Reflect.deleteProperty(floor.vertices, corner);
+  }
+}
+
+/** How far along a wall a point lies, from the wall's start. */
+export function positionAlong(wall: { start: Point; direction: Point }, point: Point): number {
+  return dot(subtract(point, wall.start), wall.direction);
+}

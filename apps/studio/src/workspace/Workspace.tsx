@@ -1,22 +1,33 @@
-import {
-  MAX_NAME_LENGTH, copyName, copyProject, displayUnitSchema, formatLength, parseLength, type Command, type DisplayUnit, type Floor,
-} from '@house/model';
-import { useEffect, useId, useState } from 'react';
+import { MAX_NAME_LENGTH, copyName, copyProject } from '@house/model';
+import { useEffect, useState } from 'react';
 import { useStore } from 'zustand';
 import { DASHBOARD, navigate, projectHash, setLeaveGuard } from '../app/router.ts';
-import { describeSaveProblem, repository, unique } from '../app/services.ts';
+import { describeError, describeSaveProblem, repository, unique } from '../app/services.ts';
+import { Inspector } from '../inspector/Inspector.tsx';
+import { DrawPanel } from '../plan2d/DrawPanel.tsx';
+import { createEditor, type Editor, type Tool } from '../plan2d/editor.ts';
+import { readImageFile } from '../plan2d/importImage.ts';
+import { PlanCanvas } from '../plan2d/PlanCanvas.tsx';
+import { useImage } from '../plan2d/useImage.ts';
+import { toPlan } from '../plan2d/view.ts';
+import { preferences } from '../state/preferences.ts';
 import type { SaveStatus } from '../state/autosave.ts';
 import type { Session } from '../state/session.ts';
-import { Button, CommitField, Dialog, DialogActions, ErrorText, inputClass } from '../ui/controls.tsx';
+import { Button, Dialog, DialogActions, ErrorText } from '../ui/controls.tsx';
 import { ThemeButton } from '../ui/ThemeButton.tsx';
-
-const UNIT_NAMES: Record<DisplayUnit, string> = { mm: 'Millimetres (mm)', cm: 'Centimetres (cm)', m: 'Metres (m)' };
-const date = new Intl.DateTimeFormat(undefined, { dateStyle: 'long' });
+import { ToolPalette, toolForKey } from './ToolPalette.tsx';
+import { ViewBar } from './ViewBar.tsx';
 
 export function Workspace({ session, onReload }: { session: Session; onReload: () => void }) {
   const { store, autosave } = session;
-  const { history, save, run, undo, redo } = useStore(store);
+  const { history, save, undo, redo } = useStore(store);
   const { project } = history;
+  const [editor] = useState(() => createEditor(session, preferences));
+  // During a drag every view shows the same preview.
+  const shown = useStore(editor.store, (state) => state.preview) ?? project;
+  const floor = shown.floors[editor.floorId];
+  if (!floor) throw new Error('This project has no floor.');
+  const { bitmap, missing } = useImage(project.id, floor.underlay?.assetId, session.images);
   const [leaveTo, setLeaveTo] = useState<string | null>(null);
 
   useEffect(() => { document.title = `${project.name} - House Studio`; }, [project.name]);
@@ -51,18 +62,50 @@ export function Workspace({ session, onReload }: { session: Session; onReload: (
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      // Text fields and dialogs keep the browser's own undo.
-      if (event.target instanceof Element && event.target.closest('input, select, textarea, dialog')) return;
-      if (!(event.metaKey || event.ctrlKey) || event.altKey) return;
+      const inField = event.target instanceof Element && event.target.closest('input:not([type=checkbox], [type=radio], [type=range]), select, textarea, dialog') !== null;
+      if (event.key === 'Escape' && !(event.target instanceof Element && event.target.closest('dialog'))) {
+        editor.cancel();
+        return;
+      }
+      // Text fields and dialogs keep the browser's own keys, including undo.
+      if (inField || event.altKey) return;
       const key = event.key.toLowerCase();
+      if (!(event.metaKey || event.ctrlKey)) {
+        const tool = toolForKey(key);
+        if (tool) editor.setTool(tool);
+        else if (key === 'delete' || key === 'backspace') editor.deleteSelection();
+        else if (key === 'enter' && !(event.target instanceof Element && event.target.closest('button, a, input'))) editor.submitTyped();
+        return;
+      }
       if (key !== 'z' && key !== 'y') return;
       event.preventDefault();
+      editor.cancel();
       if (key === 'y' || event.shiftKey) redo();
       else undo();
     };
     addEventListener('keydown', onKey);
     return () => { removeEventListener('keydown', onKey); };
-  }, [undo, redo]);
+  }, [editor, undo, redo]);
+
+  const onImport = async (file: File) => {
+    try {
+      const result = await readImageFile(file);
+      if (!result.ok) {
+        editor.showNotice(result.message);
+        return;
+      }
+      const { meta, asset } = result;
+      await repository.putAsset(project.id, asset);
+      session.images.set(asset.id, asset);
+      const { view, size } = editor.store.getState();
+      // Fills most of the view until the real scale is known.
+      const scale = Math.min((size.width * 0.85) / meta.pixelWidth, (size.height * 0.85) / meta.pixelHeight);
+      const origin = toPlan(view, { x: (size.width - meta.pixelWidth * scale) / 2, y: (size.height - meta.pixelHeight * scale) / 2 });
+      if (!editor.run({ type: 'image.set', floorId: editor.floorId, asset: meta, origin, mmPerPixel: scale / view.scale })) editor.setTool('calibrate');
+    } catch (error) {
+      editor.showNotice(`The image could not be stored (${describeError(error)}).`);
+    }
+  };
 
   const discardAndGo = (action: () => void) => {
     setLeaveGuard({ canLeave: () => true, onBlocked: () => undefined });
@@ -70,8 +113,8 @@ export function Workspace({ session, onReload }: { session: Session; onReload: (
   };
 
   return (
-    <div className="flex min-h-screen flex-col">
-      <header className="flex h-14 items-center gap-2 border-b border-rule bg-sheet px-4">
+    <div className="flex h-screen flex-col">
+      <header className="chrome flex h-14 shrink-0 items-center gap-2 px-4">
         <a href={DASHBOARD} className="flex h-9 items-center rounded px-3 font-medium hover:bg-olive-wash">Projects</a>
         <span aria-hidden className="mr-2 h-5 w-px bg-rule" />
         <h1 className="min-w-0 truncate text-lg font-semibold">{project.name}</h1>
@@ -82,19 +125,20 @@ export function Workspace({ session, onReload }: { session: Session; onReload: (
           <ThemeButton />
         </div>
       </header>
-      <p className="viewport-notice border-b border-rule bg-olive-wash px-7 py-2 text-sm">This window is smaller than House Studio is designed for. Use at least 1280 × 720.</p>
+      <p className="viewport-notice border-b border-rule bg-olive-wash px-7 py-2 text-sm">This window is smaller than House Studio is designed for. Use at least 720 × 600.</p>
 
-      <main className="p-8">
-        <div className="mx-auto max-w-[1120px] border border-control-line bg-sheet">
-          <ProjectSheet
-            unit={project.settings.displayUnit}
-            name={project.name}
-            createdAt={project.createdAt}
-            floors={project.floorOrder.flatMap((id) => project.floors[id] ?? [])}
-            run={(command) => run(command)?.message ?? null}
-          />
-        </div>
-      </main>
+      <div className="flex min-h-0 flex-1">
+        <ToolPalette editor={editor} />
+        <main className="flex min-w-0 flex-1 flex-col">
+          <div className="relative min-h-0 flex-1">
+            <PlanCanvas editor={editor} project={shown} floor={floor} image={bitmap} />
+            <DrawPanel editor={editor} unit={shown.settings.displayUnit} />
+            <Hint editor={editor} empty={Object.keys(floor.walls).length === 0 && !floor.underlay} />
+          </div>
+        </main>
+        <Inspector editor={editor} project={shown} floor={floor} imageMissing={missing} onImport={onImport} />
+      </div>
+      <ViewBar editor={editor} floor={floor} unit={shown.settings.displayUnit} />
 
       {save.state === 'conflict' && (
         <ConflictDialog session={session} deleted={save.current === null} onReload={() => { discardAndGo(onReload); }} onLeave={(to) => { discardAndGo(() => { navigate(to); }); }} />
@@ -131,51 +175,26 @@ function SaveIndicator({ status, onRetry }: { status: SaveStatus; onRetry: () =>
   );
 }
 
-/** Project details, laid out like the title block on a drawing. */
-function ProjectSheet({ name, unit, createdAt, floors, run }: {
-  name: string;
-  unit: DisplayUnit;
-  createdAt: string;
-  floors: Floor[];
-  run: (command: Command) => string | null;
-}) {
-  const unitId = useId();
+const HINTS: Partial<Record<Tool, string>> = {
+  wall: 'Click to start a wall, then click or type a length for each one. Press Escape to stop.',
+  room: 'Drag, or click two opposite corners. Type a size to set it exactly.',
+  door: 'Click a wall to place a door.',
+  window: 'Click a wall to place a window.',
+  calibrate: 'Click two points on the image that are a known distance apart.',
+};
+
+/** Says why something was refused, or how to use the current tool. */
+function Hint({ editor, empty }: { editor: Editor; empty: boolean }) {
+  const notice = useStore(editor.store, (state) => state.notice);
+  const tool = useStore(editor.store, (state) => state.tool);
+  const drawing = useStore(editor.store, (state) => state.draft?.kind === 'wall' || state.draft?.kind === 'room');
+  const hint = drawing ? undefined : HINTS[tool] ?? (empty ? 'Choose Wall or Room to start drawing, or import a plan image to trace.' : undefined);
+  const box = 'pointer-events-none absolute bottom-4 left-1/2 w-max max-w-[calc(100%-2rem)] -translate-x-1/2 rounded border bg-sheet px-4 py-2';
   return (
-    <section aria-label="Project details">
-      <div className="grid grid-cols-[2fr_1fr_1fr] divide-x divide-rule [&>*]:p-5">
-        <CommitField label="Project name" value={name} onCommit={(text) => run({ type: 'project.rename', name: text })} />
-        <div>
-          <label htmlFor={unitId} className="mb-1.5 block text-sm font-medium text-ink-soft">Show lengths in</label>
-          <select
-            id={unitId}
-            className={inputClass}
-            value={unit}
-            onChange={(event) => { run({ type: 'project.setDisplayUnit', unit: displayUnitSchema.parse(event.target.value) }); }}
-          >
-            {displayUnitSchema.options.map((option) => <option key={option} value={option}>{UNIT_NAMES[option]}</option>)}
-          </select>
-        </div>
-        <div>
-          <p className="mb-1.5 text-sm font-medium text-ink-soft">Created</p>
-          <p className="flex h-9 items-center">{date.format(new Date(createdAt))}</p>
-        </div>
-      </div>
-      {floors.map((floor) => (
-        <div key={floor.id} className="grid grid-cols-[2fr_2fr] divide-x divide-rule border-t border-rule [&>*]:p-5">
-          <CommitField label="Floor name" value={floor.name} onCommit={(text) => run({ type: 'floor.rename', floorId: floor.id, name: text })} />
-          <CommitField
-            label={`Floor level (${unit})`}
-            hint="Height of the finished floor above the project’s zero level."
-            value={formatLength(floor.elevation, unit)}
-            onCommit={(text) => {
-              const elevation = parseLength(text, unit);
-              if (elevation === null) return 'Enter a length, such as 150 or 0.15 m.';
-              return run({ type: 'floor.setElevation', floorId: floor.id, elevation });
-            }}
-          />
-        </div>
-      ))}
-    </section>
+    <>
+      <div role="alert">{notice?.message && <p className={`${box} border-danger font-medium text-danger`}>{notice.message}</p>}</div>
+      {!notice?.message && hint && <p className={`${box} border-rule text-ink-soft`}>{hint}</p>}
+    </>
   );
 }
 
@@ -192,7 +211,7 @@ function ConflictDialog({ session, deleted, onReload, onLeave }: {
     setBusy(true);
     const mine = session.store.getState().history.project;
     const copy = copyProject(mine, { name: copyName(mine.name, MAX_NAME_LENGTH), now: new Date(), unique });
-    const result = await repository.saveCopy(copy, mine.id);
+    const result = await repository.saveCopy(copy, [...session.images.values()].filter((image) => image.id in mine.assets));
     setBusy(false);
     if (result.status === 'ok') onLeave(projectHash(copy.id));
     else setError(describeSaveProblem(result));

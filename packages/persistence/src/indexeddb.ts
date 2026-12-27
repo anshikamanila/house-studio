@@ -10,7 +10,7 @@ interface Schema extends DBSchema {
   summaries: { key: ProjectId; value: ProjectSummary };
   assets: {
     key: [ProjectId, AssetId];
-    value: StoredAsset & { projectId: ProjectId };
+    value: StoredAsset & { projectId: ProjectId; storedAt: number };
     indexes: { byProject: ProjectId };
   };
 }
@@ -47,13 +47,14 @@ export class IndexedDbRepository implements ProjectRepository {
     return this.write((tx) => this.store(tx, project, expectedRevision));
   }
 
-  saveCopy(copy: Project, imagesFrom: ProjectId): Promise<SaveResult> {
+  saveCopy(copy: Project, images: ProjectId | StoredAsset[]): Promise<SaveResult> {
     return this.write(async (tx) => {
       const result = await this.store(tx, copy, 0);
       if (result.status !== 'ok') return result;
       const assets = tx.objectStore('assets');
-      for (const asset of await assets.index('byProject').getAll(imagesFrom)) {
-        await assets.put({ ...asset, projectId: copy.id });
+      const found = typeof images === 'string' ? await assets.index('byProject').getAll(images) : images;
+      for (const { id, mimeType, bytes } of found) {
+        await assets.put({ id, mimeType, bytes, projectId: copy.id, storedAt: this.now().getTime() });
       }
       return result;
     });
@@ -74,13 +75,22 @@ export class IndexedDbRepository implements ProjectRepository {
 
   async putAsset(projectId: ProjectId, asset: StoredAsset): Promise<void> {
     const db = await this.open();
-    await db.put('assets', { ...asset, projectId });
+    await db.put('assets', { ...asset, projectId, storedAt: this.now().getTime() });
   }
 
   async getAsset(projectId: ProjectId, id: AssetId): Promise<StoredAsset | null> {
     const db = await this.open();
     const found = await db.get('assets', [projectId, id]);
     return found ? { id: found.id, mimeType: found.mimeType, bytes: found.bytes } : null;
+  }
+
+  async pruneAssets(projectId: ProjectId, keep: AssetId[], before: Date): Promise<void> {
+    const db = await this.open();
+    const tx = db.transaction('assets', 'readwrite');
+    for await (const cursor of tx.store.index('byProject').iterate(projectId)) {
+      if (!keep.includes(cursor.value.id) && cursor.value.storedAt < before.getTime()) await cursor.delete();
+    }
+    await tx.done;
   }
 
   /** The revision check and both writes share one transaction, so two tabs cannot interleave. */

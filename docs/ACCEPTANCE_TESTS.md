@@ -21,7 +21,7 @@ Expected values are worked out by hand, not copied from program output.
 
 ## Phase 0
 
-The image parts of AT-003 and AT-004 are covered at unit level. Their browser checks join AT-152 in Phase 1, when images can be imported.
+The image parts of AT-003 and AT-004 are checked in the browser with AT-163.
 
 | ID | Case | Expected | Level |
 | --- | --- | --- | --- |

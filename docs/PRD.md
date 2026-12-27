@@ -105,11 +105,11 @@ The phase for each requirement is defined in [ROADMAP.md](ROADMAP.md).
 
 Workspace regions: top project toolbar, left tool palette, central canvas, right properties inspector, bottom view controls, collapsible notebook. A region or view mode appears in the phase that makes it work. Phase 1 therefore ships with the 2D mode only, and without the 3D, split and elevation switches or the notebook.
 
-Palette: charcoal, warm ivory, muted olive, champagne gold, with light and dark modes. Gold marks selection and the active tool only, so it keeps its meaning. Dimensions use tabular figures. Text contrast meets WCAG 2.2 AA in both modes, and colour is never the only signal.
+Palette: charcoal, warm ivory, muted olive, champagne gold, with light and dark modes. The frame (top bar, tools, dashboard side) is charcoal in both modes, panels are ivory, and the drawing sheet is the lightest surface in light mode. Gold marks selection and the active tool only, so it keeps its meaning. Dimensions use tabular figures. Text contrast meets WCAG 2.2 AA in both modes, and colour is never the only signal.
 
 Every control outside the canvas works from the keyboard. On the canvas, any selected entity can be edited fully through the inspector.
 
-Minimum supported viewport is 1280 × 720. Smaller windows show a notice.
+The layout is designed for 1280 × 720 and larger, and stays usable down to 720 × 600. Smaller windows show a notice.
 
 ## 7. Quality targets
 

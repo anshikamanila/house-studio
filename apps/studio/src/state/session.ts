@@ -1,5 +1,8 @@
-import { redo, run, startHistory, undo, type Command, type CommandError, type History, type Project } from '@house/model';
-import type { ProjectRepository } from '@house/persistence';
+import {
+  execute, redo, run, startHistory, undo,
+  type AssetId, type Command, type CommandError, type ExecuteResult, type History, type Project, type UniqueSource,
+} from '@house/model';
+import type { ProjectRepository, StoredAsset } from '@house/persistence';
 import { createStore, type StoreApi } from 'zustand';
 import { Autosave, type SaveStatus } from './autosave.ts';
 
@@ -15,12 +18,17 @@ export interface SessionState {
 export interface Session {
   store: StoreApi<SessionState>;
   autosave: Autosave;
+  /** Works out what a command would do, without doing it. */
+  preview: (command: Command) => ExecuteResult;
+  /** Images used while the project is open. Kept so that they survive deletion in another tab. */
+  images: Map<AssetId, StoredAsset>;
 }
 
 /** One open project: its undo history and its saving. */
 export function openSession(
   repository: Pick<ProjectRepository, 'save'>,
   initial: { project: Project; revision: number },
+  unique: UniqueSource,
 ): Session {
   const store = createStore<SessionState>((set, get) => {
     const change = (history: History) => {
@@ -32,7 +40,7 @@ export function openSession(
       history: startHistory(initial.project),
       save: { state: 'saved' },
       run: (command) => {
-        const result = run(get().history, command);
+        const result = run(get().history, command, unique);
         if (!result.ok) return result.error;
         change(result.history);
         return null;
@@ -42,5 +50,10 @@ export function openSession(
     };
   });
   const autosave = new Autosave(repository, initial, (save) => { store.setState({ save }); });
-  return { store, autosave };
+  return {
+    store,
+    autosave,
+    preview: (command) => execute(store.getState().history.project, command, unique),
+    images: new Map(),
+  };
 }

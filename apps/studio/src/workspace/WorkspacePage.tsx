@@ -1,11 +1,14 @@
-import type { ProjectId } from '@house/model';
+import type { AssetId, ProjectId } from '@house/model';
 import type { LoadResult } from '@house/persistence';
 import { useEffect, useState } from 'react';
+import { downloadFile } from '../app/download.ts';
 import { DASHBOARD } from '../app/router.ts';
-import { describeError, repository } from '../app/services.ts';
+import { describeError, repository, unique } from '../app/services.ts';
 import { openSession, type Session } from '../state/session.ts';
 import { Button } from '../ui/controls.tsx';
 import { Workspace } from './Workspace.tsx';
+
+const DAY = 24 * 60 * 60 * 1000;
 
 type Page =
   | { status: 'loading' }
@@ -22,7 +25,13 @@ export function WorkspacePage({ id, onReload }: { id: ProjectId; onReload: () =>
     repository.load(id).then(
       (result) => {
         if (cancelled) return;
-        setPage(result.status === 'ok' ? { status: 'open', session: openSession(repository, result) } : { status: 'unavailable', result });
+        if (result.status !== 'ok') {
+          setPage({ status: 'unavailable', result });
+          return;
+        }
+        setPage({ status: 'open', session: openSession(repository, result, unique) });
+        // Tidying up is optional, so a failure here is not worth interrupting anyone for.
+        repository.pruneAssets(id, Object.keys(result.project.assets) as AssetId[], new Date(Date.now() - DAY)).catch(() => undefined);
       },
       (error: unknown) => {
         if (!cancelled) setPage({ status: 'failed', reason: describeError(error) });
@@ -56,7 +65,7 @@ function Unavailable({ result }: { result: Exclude<LoadResult, { status: 'ok' }>
       </Message>
     );
   }
-  const download = <Button onClick={() => { downloadJson(result.raw); }}>Download project data</Button>;
+  const download = <Button onClick={() => { downloadFile('house-studio-project-data.json', JSON.stringify(result.raw, null, 2)); }}>Download project data</Button>;
   if (result.status === 'newer-version') {
     return (
       <Message title="This project needs a newer House Studio">
@@ -82,13 +91,4 @@ export function Message({ title, children }: { title: string; children: React.Re
       <a href={DASHBOARD} className="underline underline-offset-4">Back to projects</a>
     </main>
   );
-}
-
-function downloadJson(data: unknown) {
-  const url = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' }));
-  const link = document.createElement('a');
-  link.href = url;
-  link.download = 'house-studio-project-data.json';
-  link.click();
-  setTimeout(() => { URL.revokeObjectURL(url); }, 10_000);
 }
