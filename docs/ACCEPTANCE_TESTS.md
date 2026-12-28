@@ -1,6 +1,6 @@
 # House Studio: Acceptance Tests
 
-Status: **approved 2026-12-27**. Phases 0 to 2 are built and passing. The cases for Phases 3 to 13 were added on 2026-12-28 and are not built yet; each phase may add detail before it starts, but may not weaken a case.
+Status: **approved 2026-12-27**. Phases 0 to 8 are built and passing. The cases for Phases 3 to 13 were added on 2026-12-28; each phase may add detail before it starts, but may not weaken a case.
 
 Level: **U** unit or property test, **B** browser test on the production build, **M** manual check recorded in the roadmap log.
 

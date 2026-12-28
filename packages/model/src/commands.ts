@@ -1,19 +1,22 @@
 import { MAX_COORDINATE, calibrate, distance, roundToStore } from '@house/geometry';
 import { current, type Draft } from 'immer';
 import { z } from 'zod';
-import { addFragment, fragmentSchema } from './fragment.ts';
+import { addFragment, fragmentSchema, withSpec } from './fragment.ts';
 import { applyFinish, bandIn, changedBand, checkOrigins, faceRef, materialUsed, surfaceRef, turnFinishes } from './finishes.ts';
-import { bandId, floorId, groupId, materialId, openingId, roomId, vertexId, wallId, type BandId, type FloorId, type GroupId, type OpeningId, type WallId } from './ids.ts';
+import { ELEMENT_NAMES, goodElement, placeElement } from './elements.ts';
+import { bandId, elementId, floorId, groupId, materialId, openingId, roomId, vertexId, wallId, type BandId, type ElementId, type FloorId, type GroupId, type OpeningId, type WallId } from './ids.ts';
 import { readProject } from './read.ts';
 import { Refusal } from './refusal.ts';
-import { MAX_NAME_LENGTH, assetSchema, displayUnitSchema, finishSchema, materialSchema, type Floor, type Project } from './schema.ts';
+import { CUTOUT, DOOR, windowSpec } from './defaults.ts';
+import { BARE_FACE, MAX_NAME_LENGTH, assetSchema, buildSchema, cutoutSchema, displayUnitSchema, doorSchema, elementSchema, finishSchema, materialSchema, newElementSchema, windowSchema, type Floor, type Project } from './schema.ts';
 import { addWall, copyWalls, deleteWall, getWall, joinAt, moveVertex, moveWall, setWallLength, transformWalls, type EditContext } from './topology.ts';
 
 const point = z.strictObject({ x: z.number(), y: z.number() });
 const command = <T extends string, S extends z.ZodRawShape>(type: T, shape: S) => z.strictObject({ type: z.literal(type), ...shape });
 const onFloor = <T extends string, S extends z.ZodRawShape>(type: T, shape: S) => z.strictObject({ type: z.literal(type), floorId, ...shape });
 
-const memberId = z.union([wallId, openingId]);
+const memberId = z.union([wallId, openingId, elementId]);
+const spec = z.union([doorSchema, windowSchema, cutoutSchema]);
 
 const singleCommandSchema = z.discriminatedUnion('type', [
   command('project.rename', { name: z.string() }),
@@ -41,24 +44,33 @@ const singleCommandSchema = z.discriminatedUnion('type', [
   onFloor('band.remove', { face: faceRef, bandId }),
   onFloor('walls.add', {
     segments: z.array(z.strictObject({ from: point, to: point })).min(1), thickness: z.number(), height: z.number(),
+    build: buildSchema.optional(), dividesRooms: z.boolean().optional(),
   }),
   onFloor('wall.setLength', {
     wallId, measure: z.enum(['centre', 'left', 'right']), length: z.number(), fixed: z.enum(['start', 'end']),
   }),
   onFloor('wall.move', { wallId, sideways: z.number() }),
-  onFloor('wall.update', { wallId, thickness: z.number().optional(), height: z.number().optional() }),
+  onFloor('wall.update', { wallId, thickness: z.number().optional(), height: z.number().optional(), build: buildSchema.optional(), dividesRooms: z.boolean().optional() }),
   onFloor('wall.delete', { wallId }),
   onFloor('vertex.move', { vertexId, to: point }),
   onFloor('vertex.join', { vertexId }),
   onFloor('opening.add', {
-    wallId, kind: z.enum(['door', 'window']), offset: z.number(), width: z.number(), height: z.number(), sill: z.number(),
+    wallId, kind: z.enum(['door', 'window', 'cutout']), offset: z.number(), width: z.number(), height: z.number(), sill: z.number(),
     hinge: z.enum(['start', 'end']).optional(), swingSide: z.enum(['left', 'right']).optional(), materialId: materialId.nullable().optional(),
+    /** Must belong to the kind of opening. Without it, common details are used. */
+    spec: spec.optional(),
   }),
   onFloor('opening.update', {
     openingId, offset: z.number().optional(), width: z.number().optional(), height: z.number().optional(), sill: z.number().optional(),
-    hinge: z.enum(['start', 'end']).optional(), swingSide: z.enum(['left', 'right']).optional(),
+    hinge: z.enum(['start', 'end']).optional(), swingSide: z.enum(['left', 'right']).optional(), spec: spec.optional(),
   }),
   onFloor('opening.delete', { openingId }),
+  onFloor('element.add', { element: newElementSchema, name: z.string().optional() }),
+  /** Replaces an element with an edited one that has the same ID and kind. */
+  onFloor('element.set', { element: elementSchema }),
+  onFloor('element.delete', { elementId }),
+  /** Turns by `angle` radians around `about`, and then moves by `by`. */
+  onFloor('elements.transform', { ids: z.array(elementId).min(1), by: point, angle: z.number(), about: point }),
   onFloor('room.rename', { roomId, name: z.string() }),
   onFloor('image.set', { asset: assetSchema, origin: point, mmPerPixel: z.number() }),
   onFloor('image.update', {
@@ -123,7 +135,7 @@ export function applyCommand(draft: Draft<Project>, command: Command, ctx: EditC
     }
     case 'floor.add': {
       const id: FloorId = `floor_${ctx.unique()}`;
-      const floor: Floor = { id, name: goodName(command.name), elevation: goodLevel(command.elevation), ceilingHeight: command.copy ? draft.floors[command.copy.from]?.ceilingHeight ?? draft.settings.defaultWallHeight : draft.settings.defaultWallHeight, vertices: {}, walls: {}, openings: {}, rooms: {}, groups: {}, underlay: null };
+      const floor: Floor = { id, name: goodName(command.name), elevation: goodLevel(command.elevation), ceilingHeight: command.copy ? draft.floors[command.copy.from]?.ceilingHeight ?? draft.settings.defaultWallHeight : draft.settings.defaultWallHeight, vertices: {}, walls: {}, openings: {}, rooms: {}, elements: {}, groups: {}, underlay: null };
       if (command.copy) {
         const held = draft.floors[command.copy.from];
         const source = held && current(held);
@@ -197,7 +209,7 @@ function applyToFloor(draft: Draft<Project>, command: Extract<SingleCommand, { f
       for (const { from, to } of command.segments) {
         goodPoint(from);
         goodPoint(to);
-        added += addWall(ctx, floor, from, to, thickness, height).length;
+        added += addWall(ctx, floor, from, to, thickness, height, command.build, command.dividesRooms).length;
       }
       if (added === 0) throw new Refusal('blocked', 'There is already a wall here.');
       return;
@@ -212,6 +224,9 @@ function applyToFloor(draft: Draft<Project>, command: Extract<SingleCommand, { f
       const wall = getWall(floor, command.wallId);
       if (command.thickness !== undefined) wall.thickness = goodSize(command.thickness);
       if (command.height !== undefined) wall.height = goodSize(command.height);
+      if (command.build) Object.assign(wall, command.build);
+      if (command.build?.construction === 'glass') Object.assign(wall, { left: BARE_FACE, right: BARE_FACE });
+      if (command.dividesRooms !== undefined) wall.dividesRooms = command.dividesRooms;
       return;
     }
     case 'wall.delete':
@@ -231,7 +246,8 @@ function applyToFloor(draft: Draft<Project>, command: Extract<SingleCommand, { f
         id, wallId: command.wallId, offset: goodDistance(command.offset), width: goodSize(command.width),
         height: goodSize(command.height), sill: goodDistance(command.sill), locked: false, materialId: command.materialId ?? null,
       };
-      floor.openings[id] = command.kind === 'door' ? { ...base, kind: 'door', hinge: command.hinge ?? 'start', swingSide: command.swingSide ?? 'left' } : { ...base, kind: 'window' };
+      const details = command.spec ?? { door: DOOR, window: windowSpec(command.width), cutout: CUTOUT }[command.kind];
+      floor.openings[id] = withSpec(base, command.kind, details, command.hinge ?? 'start', command.swingSide ?? 'left');
       return;
     }
     case 'opening.update': {
@@ -241,6 +257,7 @@ function applyToFloor(draft: Draft<Project>, command: Extract<SingleCommand, { f
       if (command.width !== undefined) opening.width = goodSize(command.width);
       if (command.height !== undefined) opening.height = goodSize(command.height);
       if (command.sill !== undefined) opening.sill = goodDistance(command.sill);
+      if (command.spec) opening.spec = withSpec(current(opening), opening.kind, command.spec, 'start', 'left').spec;
       if (command.hinge === undefined && command.swingSide === undefined) return;
       if (opening.kind !== 'door') throw new Refusal('invalid-value', 'Only a door has a hinge and swing.', [opening.id]);
       if (command.hinge) opening.hinge = command.hinge;
@@ -250,6 +267,32 @@ function applyToFloor(draft: Draft<Project>, command: Extract<SingleCommand, { f
     case 'opening.delete':
       if (!floor.openings[command.openingId]) throw new Refusal('not-found', 'That door or window no longer exists.', [command.openingId]);
       Reflect.deleteProperty(floor.openings, command.openingId);
+      return;
+
+    case 'element.add': {
+      const id: ElementId = `element_${ctx.unique()}`;
+      const { kind } = command.element;
+      const names = new Set(Object.values(floor.elements).map((element) => element.name));
+      let number = 1;
+      while (names.has(`${ELEMENT_NAMES[kind]} ${number}`)) number += 1;
+      floor.elements[id] = goodElement({ ...command.element, id, name: command.name === undefined ? `${ELEMENT_NAMES[kind]} ${number}` : goodName(command.name), locked: false });
+      return;
+    }
+    case 'element.set': {
+      const { element } = command;
+      const old = elementIn(floor, element.id);
+      if (old.kind !== element.kind) throw new Refusal('invalid-value', 'An element cannot become another kind.', [element.id]);
+      floor.elements[element.id] = goodElement({ ...element, name: goodName(element.name) });
+      return;
+    }
+    case 'element.delete':
+      elementIn(floor, command.elementId);
+      Reflect.deleteProperty(floor.elements, command.elementId);
+      return;
+    case 'elements.transform':
+      goodPoint(command.by);
+      goodPoint(command.about);
+      for (const id of command.ids) floor.elements[id] = placeElement(current(elementIn(floor, id)), command.by, command.angle, command.about);
       return;
 
     case 'room.rename': {
@@ -329,8 +372,14 @@ function applyToFloor(draft: Draft<Project>, command: Extract<SingleCommand, { f
 }
 
 function item(floor: Draft<Floor>, id: z.infer<typeof memberId>) {
-  const found = floor.walls[id as WallId] ?? floor.openings[id as OpeningId];
+  const found = floor.walls[id as WallId] ?? floor.openings[id as OpeningId] ?? floor.elements[id as ElementId];
   if (!found) throw new Refusal('not-found', 'That item no longer exists.', [id]);
+  return found;
+}
+
+function elementIn(floor: Draft<Floor>, id: ElementId) {
+  const found = floor.elements[id];
+  if (!found) throw new Refusal('not-found', 'That element no longer exists.', [id]);
   return found;
 }
 
@@ -339,7 +388,7 @@ export function tidyGroups(floor: Draft<Floor>, lineage: ReadonlyMap<string, str
   for (const group of Object.values(floor.groups)) {
     const members = new Set(group.members);
     for (const [id, parent] of lineage) if (members.has(parent as WallId) || members.has(id as WallId)) members.add(id as WallId).add(parent as WallId);
-    const kept = [...members].filter((id) => id in floor.walls || id in floor.openings);
+    const kept = [...members].filter((id) => id in floor.walls || id in floor.openings || id in floor.elements);
     if (kept.length < 2) Reflect.deleteProperty(floor.groups, group.id);
     else if (kept.length !== group.members.length || kept.some((id, index) => id !== group.members[index])) group.members = kept;
   }

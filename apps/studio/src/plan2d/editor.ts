@@ -4,28 +4,43 @@ import {
 } from '@house/geometry';
 import {
   actionForKey, allItems, boundsOfItems, categoryOf, copyItems, exists, groupOf, includes, isJoined, itemsAt, itemsInBox, lockable, nextUnder, planAlign,
-  planDelete, planDistribute, planDuplicate, planDuplicateBeside, planMove, planPaste, planTurn, toggle, wallsIn, withGroups,
+  cornersOf, outlineOf, planCorner, planDelete, planDistribute, planDuplicate, planDuplicateBeside, planMove, planPaste, planTurn, toggle, turnable, wallsIn, withGroups,
   type ActionId, type Alignment, type Clip, type KeyPress, type Plan, type Segment, type Selection, type SelectionFilter,
 } from '@house/interaction';
 import {
-  activeRooms, parseLength, positionAlong,
-  type Command, type CommandError, type FaceRef, type Floor, type FloorId, type History, type OpeningId, type Project, type RoomId, type SingleCommand, type Vertex, type WallId,
+  activeRooms, floorAbove, fresh, parseLength, positionAlong, roomAt,
+  type Command, type CommandError, type Element, type ElementId, type FaceRef, type Floor, type FloorId, type History, type NewElement, type OpeningId, type Outline, type Project, type RoomId, type SingleCommand, type Vertex, type WallId,
 } from '@house/model';
 import { createStore, type StoreApi } from 'zustand';
 import type { Preferences } from '../state/preferences.ts';
 import type { Session } from '../state/session.ts';
 import { roomSegments, roomTarget, wallTarget, type Typed } from './targets.ts';
 import { dimensionAt, type Dimension } from './dimensions.ts';
+import { FIRST_OPTIONS, OPENING_TOOLS, newOpening, partitionOf, type NewOpening, type OpeningKind, type ToolOptions } from './newItems.ts';
 import { fitView, pan, toPlan, toScreen, zoomAt, type Size, type View } from './view.ts';
 
-export type Tool = 'select' | 'wall' | 'room' | 'door' | 'window' | 'measure' | 'tiles' | 'paint' | 'calibrate';
+export type Tool = 'select' | 'wall' | 'room' | 'door' | 'window' | 'cutout' | 'partition' | 'platform' | 'ceiling' | 'column' | 'beam' | 'stair' | 'measure' | 'tiles' | 'paint' | 'calibrate';
 /** What the main area shows. Selection and editing are shared by all of them. */
 export type Mode = 'plan' | 'split' | '3d' | 'wall';
 /** Tools that draw on the plan and need to see it. */
-const PLAN_TOOLS: readonly Tool[] = ['wall', 'room', 'measure', 'calibrate'];
+const PLAN_TOOLS: readonly Tool[] = ['wall', 'room', 'partition', 'platform', 'ceiling', 'column', 'beam', 'stair', 'measure', 'calibrate'];
+export const isOpeningTool = (tool: Tool): tool is OpeningKind => (OPENING_TOOLS as readonly Tool[]).includes(tool);
+const NO_OPENING: Readonly<Record<OpeningKind, string>> = { door: 'Click on a wall to place a door.', window: 'Click on a wall to place a window.', cutout: 'Click on a wall to place a cut-out.' };
+
+/** Shapes drawn from one point to another. An area is the rectangle between two corners. */
+type Shape = 'wall' | 'partition' | 'beam' | 'room' | 'area';
+type Drawn = Extract<Draft, { from: Point; to: Point; kind: Shape | 'corners' }>;
+/** Drawn by a width and a depth. The others are drawn by a length and an angle. */
+const BOXES: readonly Drawn['kind'][] = ['room', 'area'];
+export const isDrawn = (draft: Draft | null): draft is Drawn => draft !== null && 'from' in draft && draft.kind !== 'measure';
+export const isBox = (draft: Drawn) => BOXES.includes(draft.kind);
 
 export type Draft =
-  | { kind: 'wall' | 'room'; from: Point; to: Point }
+  | { kind: Shape; from: Point; to: Point }
+  /** An outline drawn corner by corner. `from` is the last corner. */
+  | { kind: 'corners'; points: Point[]; from: Point; to: Point }
+  /** What a click would place. */
+  | { kind: 'element'; element: NewElement }
   | { kind: 'opening'; wallId: WallId; offset: number; width: number }
   | { kind: 'measure'; from: Point; to: Point; done: boolean }
   | { kind: 'calibrate'; first: Point; second: Point | null }; // image pixels
@@ -38,6 +53,7 @@ const NONE: Held = { shift: false, alt: false, mod: false };
 type Gesture = { startScreen: Point; start: Point; moved: boolean; command: Command | null } & (
   | { kind: 'items'; /** The item under the pointer, or null for the move handle. */ pressed: Selection | null; items: Selection[]; copy: boolean }
   | { kind: 'turn'; items: Selection[]; centre: Point }
+  | { kind: 'corner'; items: Selection[]; id: ElementId; index: number }
   | { kind: 'box'; under: Selection | null }
 );
 
@@ -48,6 +64,7 @@ export interface EditorState {
   /** The floor being shown and edited. */
   floorId: FloorId;
   tool: Tool;
+  options: ToolOptions;
   selected: readonly Selection[];
   /** A selection box being drawn. Left to right takes what is inside; right to left, what it touches. */
   box: { from: Point; to: Point } | null;
@@ -95,6 +112,7 @@ export interface Editor {
   /** Leaves out of the selection whatever is now hidden or filtered. */
   dropHidden: () => void;
   setTool: (tool: Tool) => void;
+  setOptions: (change: Partial<ToolOptions>) => void;
   select: (...items: Selection[]) => void;
   resize: (size: Size) => void;
   fit: () => void;
@@ -109,7 +127,7 @@ export interface Editor {
   openMenu: (screen: Point) => void;
   closeMenu: () => void;
   setTyped: (index: 0 | 1, text: string) => void;
-  /** Places the wall or room using the typed values, or ends drawing if there are none. */
+  /** Places what is being drawn using the typed values. Without any, it closes an outline or ends drawing. */
   submitTyped: () => void;
   calibrate: (text: string) => void;
   cancel: () => void;
@@ -136,8 +154,8 @@ export interface Editor {
   setFace: (face: FaceRef) => void;
   /** Opens the straight-on view of a wall. */
   openWall: (face: FaceRef) => void;
-  /** Places a door or window from a view other than the plan. `middle` is measured from the wall's start. */
-  addOpening: (wallId: WallId, middle: number, kind: 'door' | 'window') => string | null;
+  /** Places a door, window or cut-out from a view other than the plan. `middle` is measured from the wall's start. */
+  addOpening: (face: FaceRef, middle: number, kind: OpeningKind) => string | null;
   /** Chooses what was clicked in 3D or in a wall view, using the current tool. */
   pick: (item: Selection | null, options: { shift: boolean; face?: FaceRef; middle?: number }) => void;
   /** Shows what a plan would do while something is dragged in another view, and then does it. */
@@ -154,10 +172,6 @@ const TURN_STEP = Math.PI / 12;
 /** The bin's place, measured from the bottom right corner of the plan, in pixels. */
 export const BIN = { right: 16, bottom: 16, width: 112, height: 64 };
 const NO_SNAP: Record<SnapKind, boolean> = { vertex: false, wall: false, alignment: false, angle: false, grid: false };
-export const OPENING_DEFAULTS = {
-  door: { width: 900, height: 2100, sill: 0 },
-  window: { width: 1200, height: 1200, sill: 900 },
-};
 const EMPTY_BOUNDS = { minX: 0, minY: 0, maxX: 12_000, maxY: 8000 };
 
 /** Turns pointer and keyboard input into commands. Knows nothing about Konva or the DOM. */
@@ -173,7 +187,7 @@ export function createEditor(session: Session, preferences: StoreApi<Preferences
 
   const store = createStore<EditorState>(() => ({
     floorId: firstFloor,
-    tool: 'select', selected: [], box: null, menu: null, dimension: null, over: null, overBin: false, clip: null, question: null, message: null, detail: 0, mode: 'plan', face: null, tab: 'size', finishKind: 'tiles', view: { scale: 0.08, x: 100, y: 700 }, size: { width: 0, height: 0 }, pointer: null, snapped: null,
+    tool: 'select', options: FIRST_OPTIONS, selected: [], box: null, menu: null, dimension: null, over: null, overBin: false, clip: null, question: null, message: null, detail: 0, mode: 'plan', face: null, tab: 'size', finishKind: 'tiles', view: { scale: 0.08, x: 100, y: 700 }, size: { width: 0, height: 0 }, pointer: null, snapped: null,
     draft: null, typed: ['', ''], preview: null, dragging: false, elsewhere: false, notice: null,
   }));
   const { getState: get, setState: set } = store;
@@ -210,7 +224,8 @@ export function createEditor(session: Session, preferences: StoreApi<Preferences
   function filter(): SelectionFilter {
     const { select, show } = preferences.getState();
     return {
-      walls: select.walls && show.walls, doors: select.doors && show.doors, windows: select.windows && show.windows, rooms: select.rooms && show.rooms, image: select.image,
+      walls: select.walls && show.walls, doors: select.doors && show.doors, windows: select.windows && show.windows,
+      cutouts: select.cutouts && show.cutouts, elements: select.elements && show.elements, ceilings: select.ceilings && show.ceilings, rooms: select.rooms && show.rooms, image: select.image,
     };
   }
   // Undo and redo also change the project.
@@ -259,33 +274,100 @@ export function createEditor(session: Session, preferences: StoreApi<Preferences
     });
   }
 
+  /** Corners inside rooms and of elements. What stands in a room lines up with these, not with the middle of walls. */
+  function snapInside(point: Point, options: { from?: Point | undefined; without?: ReadonlySet<string> } = {}): SnapResult {
+    const current = floor();
+    const corners = [
+      ...[...activeRooms(current).values()].flatMap((room) => room.net.flat()),
+      ...Object.values(current.elements).flatMap((element) => (options.without?.has(element.id) ? [] : anchorsOf(element))),
+    ];
+    return snap({
+      point, tolerance: snapTolerance(), vertices: corners.map((corner, index) => ({ id: String(index), ...corner })), walls: [],
+      gridSpacing: project().settings.gridSpacing, enabled: snaps(), from: options.from,
+    });
+  }
+  const anchorsOf = (element: Element): readonly Point[] =>
+    (element.kind === 'column' && element.section.type === 'round' ? [element.at] : 'outline' in element && element.outline.kind === 'room' ? [] : outlineOf(floor(), { kind: 'element', id: element.id }));
+
+  /** Snaps the next point of what is being drawn. */
+  function snapFor(kind: Drawn['kind'] | null, point: Point, from?: Point): SnapResult {
+    const along = kind === null || BOXES.includes(kind) ? undefined : from;
+    return kind === 'wall' || kind === 'room' || kind === 'partition' ? snapPoint(point, { from: along }) : snapInside(point, { from: along });
+  }
+  /** What the current tool draws from point to point, if it does. */
+  function drawnBy(tool: Tool): Drawn['kind'] | null {
+    if (tool === 'wall' || tool === 'room' || tool === 'partition' || tool === 'beam') return tool;
+    if (tool !== 'platform' && tool !== 'ceiling') return null;
+    const way = get().options[tool];
+    return way === 'rectangle' ? 'area' : way === 'corners' ? 'corners' : null;
+  }
+
   // ---- Drawing -------------------------------------------------------------
 
   /** Reads the typed fields. Returns null for a field that is empty, or an error if one cannot be read. */
-  function readTyped(kind: 'wall' | 'room'): Typed | { error: string } {
+  function readTyped(kind: Drawn['kind']): Typed | { error: string } {
     const unit = project().settings.displayUnit;
     const [a, b] = get().typed.map((text) => text.trim());
     const first = a ? parseLength(a, unit) : null;
+    const box = BOXES.includes(kind);
     let second: number | null = null;
-    if (b) second = kind === 'room' ? parseLength(b, unit) : /^[+-]?\d*\.?\d+$/.test(b) ? Number(b) : null;
-    if ((a && (first === null || first <= 0)) || (b && kind === 'room' && (second === null || second <= 0))) return { error: 'Enter a length, such as 3000 or 3 m.' };
+    if (b) second = box ? parseLength(b, unit) : /^[+-]?\d*\.?\d+$/.test(b) ? Number(b) : null;
+    if ((a && (first === null || first <= 0)) || (b && box && (second === null || second <= 0))) return { error: 'Enter a length, such as 3000 or 3 m.' };
     if (b && second === null) return { error: 'Enter an angle in degrees, such as 90.' };
     return { first, second };
   }
 
-  function drawTarget(draft: Extract<Draft, { kind: 'wall' | 'room' }>, pointer: Point): Point {
+  function drawTarget(draft: Drawn, pointer: Point): Point {
     const typed = readTyped(draft.kind);
     if ('error' in typed) return pointer;
-    return draft.kind === 'wall'
-      ? wallTarget(draft.from, pointer, typed)
-      : roomTarget(floor(), draft.from, pointer, typed, project().settings.defaultWallThickness);
+    if (draft.kind === 'room') return roomTarget(floor(), draft.from, pointer, typed, project().settings.defaultWallThickness);
+    if (draft.kind !== 'area') return wallTarget(draft.from, pointer, typed);
+    const size = (from: number, to: number, wanted: number | null) => (wanted === null ? to : from + (to < from ? -wanted : wanted));
+    return { x: size(draft.from.x, pointer.x, typed.first), y: size(draft.from.y, pointer.y, typed.second) };
   }
 
-  function place(draft: Extract<Draft, { kind: 'wall' | 'room' }>, to: Point) {
+  /** Adds an element, chooses it and goes back to the Select tool. */
+  function addElement(element: NewElement): boolean {
+    const before = floor().elements;
+    if (run({ type: 'element.add', floorId: get().floorId, element })) return false;
+    const added = Object.values(floor().elements).filter((each) => !(each.id in before));
+    set({ tool: 'select', draft: null, typed: ['', ''], snapped: null, tab: 'size', selected: added.map((each) => ({ kind: 'element', id: each.id })) });
+    return true;
+  }
+  function addArea(outline: Outline) {
+    addElement(get().tool === 'ceiling' ? fresh.ceiling(outline) : fresh.platform(outline));
+  }
+  function closeCorners({ points }: Extract<Draft, { kind: 'corners' }>) {
+    if (points.length < 3) editor.showNotice('An area needs at least three corners.');
+    else addArea({ kind: 'polygon', points });
+  }
+  /** What the column and stairs tools place at a point. */
+  function elementAt(tool: 'column' | 'stair', at: Point): NewElement {
+    if (tool === 'column') return fresh.column(at);
+    const [current, above] = [floor(), floorAbove(project(), get().floorId)];
+    return fresh.stair(at, above ? above.elevation - current.elevation : current.ceilingHeight);
+  }
+
+  function place(draft: Drawn, to: Point) {
+    const { from: start } = draft;
+    if (draft.kind === 'beam') {
+      addElement(fresh.beam(start, to));
+      return;
+    }
+    if (draft.kind === 'area') {
+      addArea({ kind: 'polygon', points: [start, { x: to.x, y: start.y }, to, { x: start.x, y: to.y }] });
+      return;
+    }
+    if (draft.kind === 'corners') {
+      const [first] = draft.points;
+      if (first && draft.points.length > 2 && distance(first, to) <= snapTolerance()) closeCorners(draft);
+      else if (distance(start, to) > EPS_LENGTH) set({ draft: { kind: 'corners', points: [...draft.points, to], from: to, to }, typed: ['', ''] });
+      return;
+    }
     const { defaultWallThickness: thickness, defaultWallHeight: height } = project().settings;
-    const segments = draft.kind === 'wall' ? [{ from: draft.from, to }] : roomSegments(draft.from, to);
+    const segments = draft.kind === 'room' ? roomSegments(draft.from, to) : [{ from: draft.from, to }];
     const before = floor();
-    const command: Command = { type: 'walls.add', floorId: before.id, segments, thickness, height };
+    const command: Command = { type: 'walls.add', floorId: before.id, segments, ...(draft.kind === 'partition' ? partitionOf(get().options) : { thickness, height }) };
     if (draft.kind === 'room') {
       const problem = checkTypedRoom(command, draft.from, to);
       if (problem) {
@@ -298,7 +380,7 @@ export function createEditor(session: Session, preferences: StoreApi<Preferences
     const ends = draft.kind === 'room' || isOnWall(before, to);
     const stored = nearest(Object.values(floor().vertices), (vertex) => distance(vertex, to), MERGE_DISTANCE);
     const from = stored ? { x: stored.x, y: stored.y } : to;
-    set({ draft: ends ? null : { kind: 'wall', from, to: from }, typed: ['', ''], snapped: null });
+    set({ draft: ends ? null : { kind: draft.kind, from, to: from }, typed: ['', ''], snapped: null });
   }
 
   /** A typed room size must come out exactly, even next to existing walls. */
@@ -317,14 +399,27 @@ export function createEditor(session: Session, preferences: StoreApi<Preferences
 
   // ---- Openings ------------------------------------------------------------
 
-  function openingUnder(point: Point, kind: 'door' | 'window') {
+  function openingUnder(point: Point, kind: OpeningKind) {
     const current = floor();
     const derived = deriveFloor(current);
     const wall = nearest([...derived.walls.values()], (each) => nearestOnSegment(point, each.start, each.end).gap - each.thickness / 2, tolerance());
     if (!wall) return null;
-    const { width } = OPENING_DEFAULTS[kind];
-    const wanted = toGrid(positionAlong(wall, point) - width / 2);
-    return { wallId: wall.id as WallId, width, wanted, offset: placeOnWall(derived, wall.id, wanted, width) };
+    const wallId = wall.id as WallId;
+    const opening = newOpening(kind, get().options, wall.thickness, sideAt(wallId, point));
+    const wanted = toGrid(positionAlong(wall, point) - opening.width / 2);
+    return { wallId, opening, wanted, offset: placeOnWall(derived, wall.id, wanted, opening.width) };
+  }
+
+  /** Adds an opening, chooses it and goes back to the Select tool. */
+  function placeOpening(wallId: WallId, kind: OpeningKind, offset: number, opening: NewOpening): CommandError | null {
+    const before = floor().openings;
+    const command = (hinge: 'start' | 'end'): Command => ({ type: 'opening.add', floorId: get().floorId, wallId, kind, offset: Math.max(0, offset), ...opening, ...(kind === 'door' ? { hinge } : {}) });
+    // A pocket door slides into whichever side has the space.
+    const pocket = kind === 'door' && get().options.door === 'pocket' && !session.preview(command('start')).ok && session.preview(command('end')).ok;
+    const error = run(command(pocket ? 'end' : 'start'));
+    const added = Object.values(floor().openings).find((each) => !(each.id in before));
+    if (!error && added) set({ tool: 'select', selected: [{ kind: 'opening', id: added.id }], draft: null });
+    return error;
   }
 
   const toGrid = (value: number) => {
@@ -342,6 +437,10 @@ export function createEditor(session: Session, preferences: StoreApi<Preferences
       const angleOf = (at: Point) => Math.atan2(at.y - gesture.centre.y, at.x - gesture.centre.x);
       const angle = angleOf(point) - angleOf(start);
       return { plan: planTurn(current, items, snaps().angle ? Math.round(angle / TURN_STEP) * TURN_STEP : angle), snapped: null };
+    }
+    if (gesture.kind === 'corner') {
+      const snapped = snapInside(point, { without: new Set([gesture.id]) });
+      return { snapped, plan: planCorner(current, gesture.id, gesture.index, snapped.point) };
     }
     const derived = deriveFloor(current);
     const offset = subtract(point, start);
@@ -369,8 +468,13 @@ export function createEditor(session: Session, preferences: StoreApi<Preferences
     // Several items keep their places relative to each other. The corner nearest the press does the snapping.
     const corners = new Set(wallsIn(current, items).flatMap((id) => [current.walls[id]?.startId, current.walls[id]?.endId]).filter((id) => id !== undefined));
     const anchor = nearest([...corners].flatMap((id) => current.vertices[id] ?? []), (vertex) => distance(vertex, start), Infinity);
-    const snapped = anchor ? snapPoint({ x: anchor.x + offset.x, y: anchor.y + offset.y }, gesture.copy ? {} : { without: corners }) : null;
-    const by = anchor && snapped ? subtract(snapped.point, anchor) : { x: toGrid(offset.x), y: toGrid(offset.y) };
+    const elements = anchor ? [] : turnable(current, items);
+    const corner = nearest(elements.flatMap(anchorsOf), (each) => distance(each, start), Infinity);
+    const moving = new Set<string>(gesture.copy ? [] : elements.map((element) => element.id));
+    const snapped = anchor ? snapPoint({ x: anchor.x + offset.x, y: anchor.y + offset.y }, gesture.copy ? {} : { without: corners })
+      : corner ? snapInside({ x: corner.x + offset.x, y: corner.y + offset.y }, { without: moving }) : null;
+    const held = anchor ?? corner;
+    const by = held && snapped ? subtract(snapped.point, held) : { x: toGrid(offset.x), y: toGrid(offset.y) };
     return { snapped, plan: gesture.copy ? planDuplicate(current, items, by) : planMove(current, items, by) };
   }
 
@@ -433,7 +537,10 @@ export function createEditor(session: Session, preferences: StoreApi<Preferences
     const rooms = ([...activeRooms(after).keys()] as RoomId[]).filter((id) => !roomsBefore.has(id));
     const added: Selection[] = rooms.length > 0 && selected.every((item) => item.kind === 'room')
       ? rooms.map((id) => ({ kind: 'room', id }))
-      : [...walls.map((id): Selection => ({ kind: 'wall', id })), ...openings.map((opening): Selection => ({ kind: 'opening', id: opening.id }))];
+      : [
+        ...walls.map((id): Selection => ({ kind: 'wall', id })), ...openings.map((opening): Selection => ({ kind: 'opening', id: opening.id })),
+        ...Object.values(after.elements).filter((element) => !(element.id in before.elements)).map((element): Selection => ({ kind: 'element', id: element.id })),
+      ];
     set({ selected: added });
     return null;
   }
@@ -529,7 +636,11 @@ export function createEditor(session: Session, preferences: StoreApi<Preferences
       const finishing = tool === 'tiles' || tool === 'paint';
       if (PLAN_TOOLS.includes(tool) && (mode === '3d' || mode === 'wall')) set({ mode: 'plan' });
       const keep = tool === 'select' || finishing || (mode === 'wall' && face);
-      set({ tool, notice: null, ...(finishing ? { tab: 'finish', finishKind: tool } : {}), ...(tool === 'door' || tool === 'window' ? { tab: 'size' } : {}), ...(keep ? {} : { selected: [] }) });
+      set({ tool, notice: null, ...(finishing ? { tab: 'finish', finishKind: tool } : {}), ...(finishing || tool === 'select' ? {} : { tab: 'size' }), ...(keep ? {} : { selected: [] }) });
+    },
+    setOptions: (change) => {
+      editor.cancel();
+      set({ options: { ...get().options, ...change } });
     },
     select: (...items) => {
       const { mode, face } = get();
@@ -564,23 +675,18 @@ export function createEditor(session: Session, preferences: StoreApi<Preferences
       const onIt = only?.kind === 'opening' && selected.length === 1 && floor().openings[only.id]?.wallId === face.wallId;
       set({ mode: 'wall', face, ...(onIt ? {} : { selected: [{ kind: 'wall', id: face.wallId }] }), ...(PLAN_TOOLS.includes(tool) ? { tool: 'select' } : {}) });
     },
-    addOpening: (wallId, middle, kind) => {
-      const { width } = OPENING_DEFAULTS[kind];
-      const wanted = toGrid(middle - width / 2);
-      const offset = placeOnWall(deriveFloor(floor()), wallId, wanted, width) ?? Math.max(0, wanted);
-      const before = new Set(Object.keys(floor().openings));
-      const error = run({ type: 'opening.add', floorId: get().floorId, wallId, kind, offset, ...OPENING_DEFAULTS[kind] });
-      const added = Object.values(floor().openings).find((opening) => !before.has(opening.id));
-      if (!error && added) set({ tool: 'select', selected: [{ kind: 'opening', id: added.id }], draft: null });
-      return error?.message ?? null;
+    addOpening: ({ wallId, side }, middle, kind) => {
+      const opening = newOpening(kind, get().options, floor().walls[wallId]?.thickness, side);
+      const wanted = toGrid(middle - opening.width / 2);
+      return placeOpening(wallId, kind, placeOnWall(deriveFloor(floor()), wallId, wanted, opening.width) ?? wanted, opening)?.message ?? null;
     },
     pick: (item, { shift, face, middle }) => {
       const { tool, selected } = get();
       const current = floor();
       set({ notice: null, menu: null, dimension: null });
-      if (tool === 'door' || tool === 'window') {
-        if (face && middle !== undefined) editor.addOpening(face.wallId, middle, tool);
-        else editor.showNotice(`Click on a wall to place a ${tool}.`);
+      if (isOpeningTool(tool)) {
+        if (face && middle !== undefined) editor.addOpening(face, middle, tool);
+        else editor.showNotice(NO_OPENING[tool]);
         return;
       }
       const allowed = item && filter()[categoryOf(current, item)] ? item : null;
@@ -606,8 +712,11 @@ export function createEditor(session: Session, preferences: StoreApi<Preferences
     },
     fit: () => {
       const current = floor();
-      const drawn = Object.keys(current.walls).length > 0 ? current : floorBelow(project(), current.id) ?? current;
-      const points: Point[] = [...deriveFloor(drawn).walls.values()].flatMap((wall) => wall.outline);
+      const drawn = Object.keys(current.walls).length + Object.keys(current.elements).length > 0 ? current : floorBelow(project(), current.id) ?? current;
+      const points: Point[] = [
+        ...[...deriveFloor(drawn).walls.values()].flatMap((wall) => wall.outline),
+        ...Object.values(drawn.elements).flatMap((element) => outlineOf(drawn, { kind: 'element', id: element.id })),
+      ];
       const image = current.underlay;
       const meta = image && project().assets[image.assetId];
       if (image?.visible && meta) {
@@ -630,6 +739,11 @@ export function createEditor(session: Session, preferences: StoreApi<Preferences
       switch (state.tool) {
         case 'select': {
           const press = { startScreen: screen, start: point, moved: false, command: null };
+          const corner = cornerHandles(floor(), state.selected, state.view).find(({ at }) => distance(screen, at) <= CORNER);
+          if (corner) {
+            drag = { ...press, start: corner.corner, kind: 'corner', items: [...state.selected], id: corner.id, index: corner.index };
+            return;
+          }
           const box = handles(floor(), state.selected, state.view);
           if (box && distance(screen, box.turn) <= HANDLE) {
             drag = { ...press, kind: 'turn', items: [...state.selected], centre: box.centre };
@@ -655,35 +769,47 @@ export function createEditor(session: Session, preferences: StoreApi<Preferences
           return;
         }
         case 'wall':
-        case 'room': {
+        case 'room':
+        case 'partition':
+        case 'beam':
+        case 'platform':
+        case 'ceiling': {
           const { draft } = state;
-          if (draft?.kind === state.tool) {
+          const kind = drawnBy(state.tool);
+          if (kind === null) {
+            const roomId = roomAt(floor(), point);
+            if (roomId) addArea({ kind: 'room', roomId });
+            else editor.showNotice('Click inside a room to cover all of it.');
+          } else if (isDrawn(draft)) {
             pressed = null;
-            place(draft, drawTarget(draft, snapPoint(point, { from: draft.kind === 'wall' ? draft.from : undefined }).point));
+            place(draft, drawTarget(draft, snapFor(draft.kind, point, draft.from).point));
           } else {
-            const from = snapPoint(point).point;
-            set({ draft: { kind: state.tool, from, to: from }, typed: ['', ''] });
+            const from = snapFor(kind, point).point;
+            set({ draft: kind === 'corners' ? { kind, points: [from], from, to: from } : { kind, from, to: from }, typed: ['', ''] });
           }
           return;
         }
+        case 'column':
+        case 'stair':
+          addElement(elementAt(state.tool, snapInside(point).point));
+          return;
         case 'door':
-        case 'window': {
-          const kind = state.tool;
-          const found = openingUnder(point, kind);
-          if (!found) {
-            editor.showNotice(`Click on a wall to place a ${kind}.`);
-            return;
-          }
-          const before = new Set(Object.keys(floor().openings));
-          const error = run({ type: 'opening.add', floorId: get().floorId, wallId: found.wallId, kind, offset: Math.max(0, found.offset ?? found.wanted), ...OPENING_DEFAULTS[kind] });
-          const added = Object.values(floor().openings).find((opening) => !before.has(opening.id));
-          if (!error && added) set({ tool: 'select', selected: [{ kind: 'opening', id: added.id }], draft: null });
+        case 'window':
+        case 'cutout': {
+          const found = openingUnder(point, state.tool);
+          if (found) placeOpening(found.wallId, state.tool, found.offset ?? found.wanted, found.opening);
+          else editor.showNotice(NO_OPENING[state.tool]);
           return;
         }
         case 'tiles':
         case 'paint': {
-          const target = under(point).find((item) => item.kind === 'wall' || item.kind === 'room' || (state.tool === 'paint' && item.kind === 'opening'));
-          if (!target) editor.showNotice(state.tool === 'tiles' ? 'Click a room to tile its floor, or a wall to tile that side of it.' : 'Click a room, a wall, a door or a window to choose its finish.');
+          const target = under(point).find((item) => {
+            if (item.kind === 'wall' || item.kind === 'room') return true;
+            // Seen from above, a floor is what was meant and not the ceiling over it.
+            if (item.kind === 'element') return state.tool === 'paint' ? floor().elements[item.id]?.kind !== 'ceiling' : floor().elements[item.id]?.kind === 'platform';
+            return state.tool === 'paint' && item.kind === 'opening';
+          });
+          if (!target) editor.showNotice(state.tool === 'tiles' ? 'Click a room to tile its floor, or a wall to tile that side of it.' : 'Click a room, a wall, an opening or an element to choose its finish.');
           else editor.pick(target, { shift: false, ...(target.kind === 'wall' ? { face: { wallId: target.id, side: sideAt(target.id, point) } } : {}) });
           return;
         }
@@ -734,21 +860,26 @@ export function createEditor(session: Session, preferences: StoreApi<Preferences
       }
 
       const { draft } = state;
-      if (state.tool === 'wall' || state.tool === 'room') {
-        const drawing = draft?.kind === state.tool ? draft : null;
-        const snapped = snapPoint(point, { from: drawing?.kind === 'wall' ? drawing.from : undefined });
+      const kind = drawnBy(state.tool);
+      if (kind) {
+        const drawing = isDrawn(draft) ? draft : null;
+        const snapped = snapFor(kind, point, drawing?.from);
         set({ snapped, ...(drawing ? { draft: { ...drawing, to: drawTarget(drawing, snapped.point) } } : {}) });
-      } else if (state.tool === 'door' || state.tool === 'window') {
+      } else if (state.tool === 'column' || state.tool === 'stair') {
+        const snapped = snapInside(point);
+        set({ snapped, draft: { kind: 'element', element: elementAt(state.tool, snapped.point) } });
+      } else if (isOpeningTool(state.tool)) {
         const found = openingUnder(point, state.tool);
         const offset = found?.offset ?? null;
-        set({ draft: found && offset !== null ? { kind: 'opening', wallId: found.wallId, offset, width: found.width } : null });
+        set({ draft: found && offset !== null ? { kind: 'opening', wallId: found.wallId, offset, width: found.opening.width } : null });
       } else if (state.tool === 'measure') {
         const measuring = draft?.kind === 'measure' && !draft.done ? draft : null;
         const snapped = snapPoint(point, { from: measuring?.from });
         set({ snapped, ...(measuring ? { draft: { ...measuring, to: snapped.point } } : {}) });
       } else if (state.tool === 'select') {
         const box = handles(floor(), state.selected, state.view);
-        const over = box && distance(screen, box.turn) <= HANDLE ? 'turn' : box && distance(screen, box.move) <= HANDLE ? 'move' : numberAt(screen) ? 'number' : null;
+        const corner = cornerHandles(floor(), state.selected, state.view).some(({ at }) => distance(screen, at) <= CORNER);
+        const over = corner ? 'move' : box && distance(screen, box.turn) <= HANDLE ? 'turn' : box && distance(screen, box.move) <= HANDLE ? 'move' : numberAt(screen) ? 'number' : null;
         if (over !== state.over) set({ over });
       }
     },
@@ -775,15 +906,14 @@ export function createEditor(session: Session, preferences: StoreApi<Preferences
       }
       // Pressing, dragging and releasing draws in one gesture.
       const { draft } = get();
-      if (pressed && (draft?.kind === 'wall' || draft?.kind === 'room') && distance(pressed, screen) > DRAG_START * 2) {
-        const point = toPlan(get().view, screen);
-        place(draft, drawTarget(draft, snapPoint(point, { from: draft.kind === 'wall' ? draft.from : undefined }).point));
+      if (pressed && isDrawn(draft) && distance(pressed, screen) > DRAG_START * 2) {
+        place(draft, drawTarget(draft, snapFor(draft.kind, toPlan(get().view, screen), draft.from).point));
       }
       pressed = null;
     },
 
     pointerLeave: () => {
-      if (!drag) set({ pointer: null, snapped: null, over: null });
+      if (!drag) set({ pointer: null, snapped: null, over: null, ...(get().draft?.kind === 'element' ? { draft: null } : {}) });
     },
     doubleClick: () => {
       if (get().tool !== 'select' || get().dimension) return;
@@ -805,21 +935,22 @@ export function createEditor(session: Session, preferences: StoreApi<Preferences
       const typed: [string, string] = index === 0 ? [text, get().typed[1]] : [get().typed[0], text];
       set({ typed, notice: null });
       const { draft, pointer } = get();
-      if (draft?.kind === 'wall' || draft?.kind === 'room') {
-        const at = pointer ? snapPoint(pointer, { from: draft.kind === 'wall' ? draft.from : undefined }).point : draft.to;
+      if (isDrawn(draft)) {
+        const at = pointer ? snapFor(draft.kind, pointer, draft.from).point : draft.to;
         set({ draft: { ...draft, to: drawTarget(draft, at) } });
       }
     },
     submitTyped: () => {
       const { draft, typed } = get();
-      if (draft?.kind !== 'wall' && draft?.kind !== 'room') return;
+      if (!isDrawn(draft)) return;
       const values = readTyped(draft.kind);
       if ('error' in values) {
         editor.showNotice(values.error);
         return;
       }
       if (typed.every((text) => text.trim() === '')) {
-        editor.cancel();
+        if (draft.kind === 'corners') closeCorners(draft);
+        else editor.cancel();
         return;
       }
       place(draft, draft.to);
@@ -845,7 +976,7 @@ export function createEditor(session: Session, preferences: StoreApi<Preferences
     },
     escape: () => {
       const { draft, tool, menu, dimension, message, notice: shown } = get();
-      const busy = drag !== null || (draft !== null && draft.kind !== 'opening') || menu !== null || dimension !== null;
+      const busy = drag !== null || (draft !== null && draft.kind !== 'opening' && draft.kind !== 'element') || menu !== null || dimension !== null;
       editor.cancel();
       if (busy) return;
       if (tool !== 'select') editor.setTool('select');
@@ -920,7 +1051,7 @@ export function createEditor(session: Session, preferences: StoreApi<Preferences
     const current = floor();
     const { selected } = get();
     const pressed = gesture.kind === 'box' ? gesture.under : gesture.kind === 'items' ? gesture.pressed : null;
-    if (gesture.kind === 'turn' || (gesture.kind === 'items' && !pressed)) return;
+    if (gesture.kind === 'turn' || gesture.kind === 'corner' || (gesture.kind === 'items' && !pressed)) return;
     if (!keys.shift) {
       const dimension = numberAt(screen);
       if (dimension) {
@@ -985,6 +1116,7 @@ export function describePlan(floor: Floor): string {
     count(Object.keys(floor.walls).length, 'wall'),
     count(Object.keys(floor.openings).length, 'opening'),
     count(activeRooms(floor).size, 'room'),
+    ...(Object.keys(floor.elements).length > 0 ? [count(Object.keys(floor.elements).length, 'element')] : []),
   ].join(', ');
 }
 
@@ -996,10 +1128,17 @@ const single = (command: SingleCommand): Plan => ({ ok: true, commands: [command
 const pickOf = ({ commands, summary }: Pick<Question, 'commands' | 'summary'>) => ({ commands, summary });
 
 export const HANDLE = 14; // pixels
-/** Places for the move and turn handles above a room or several items, on the screen. */
+const CORNER = 9;
+/** Handles on the corners of one chosen element, on the screen. */
+export function cornerHandles(floor: Floor, selected: readonly Selection[], view: View): { id: ElementId; index: number; corner: Point; at: Point }[] {
+  const [only] = selected;
+  const element = only?.kind === 'element' && selected.length === 1 ? floor.elements[only.id] : undefined;
+  return element && !element.locked ? cornersOf(element).map((corner, index) => ({ id: element.id, index, corner, at: toScreen(view, corner) })) : [];
+}
+/** Places for the move and turn handles above a room, an element or several items, on the screen. */
 export function handles(floor: Floor, selected: readonly Selection[], view: View): { move: Point; turn: Point; centre: Point } | null {
   const [only] = selected;
-  if (!only || (selected.length === 1 && only.kind !== 'room')) return null;
+  if (!only || (selected.length === 1 && only.kind !== 'room' && !(only.kind === 'element' && turnable(floor, selected).length > 0))) return null;
   const box = boundsOfItems(floor, selected);
   if (!box) return null;
   const top = toScreen(view, { x: (box.minX + box.maxX) / 2, y: box.maxY });

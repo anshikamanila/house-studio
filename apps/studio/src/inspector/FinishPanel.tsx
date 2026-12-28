@@ -1,10 +1,10 @@
 import {
-  PAINTS, STARTERS, TILE_SIZES, bestCentring, ceramic, countTiles, layoutOf, newTiling, paint, parseColour, plainFinish, rgbOf, roomFaces, roomOnSide, sameRef, surfacesOf, type Surface,
+  PAINTS, STARTERS, TILE_SIZES, bestCentring, ceramic, countTiles, layoutOf, newTiling, paint, plainFinish, rgbOf, roomFaces, roomOnSide, sameRef, surfacesOf, type Surface,
 } from '@house/finishes';
 import { deriveFloor } from '@house/geometry';
 import { wallNumber, type Selection } from '@house/interaction';
 import {
-  areaText, finishOf, lengthText,
+  areaText, finishOf, lengthText, stairHoles,
   type FaceRef, type Finish, type Floor, type Material, type Project, type SingleCommand, type SurfaceRef, type Tiling, type WallId,
 } from '@house/model';
 import { useState } from 'react';
@@ -13,10 +13,10 @@ import { AddPicture, MaterialDialog } from '../materials/MaterialDialog.tsx';
 import { Swatch } from '../materials/Swatch.tsx';
 import type { Editor } from '../plan2d/editor.ts';
 import { Button, CommitField, Segments } from '../ui/controls.tsx';
-import { Choice, Fact, LengthField, Section, type PanelProps } from './fields.tsx';
+import { Choice, ColourField, Fact, LengthField, Section, type PanelProps } from './fields.tsx';
 
 export const canFinish = (items: readonly Selection[]) =>
-  items.length > 0 && (items.every((item) => item.kind === 'room') || items.every((item) => item.kind === 'wall') || items.every((item) => item.kind === 'opening'));
+  items.length > 0 && (items.every((item) => item.kind === 'room') || items.every((item) => item.kind === 'wall') || items.every((item) => item.kind === 'opening') || items.every((item) => item.kind === 'element'));
 
 type RoomPart = 'floor' | 'ceiling' | 'walls';
 
@@ -46,7 +46,15 @@ export function FinishPanel({ items, ...props }: PanelProps & { items: readonly 
   }
   if (first.kind === 'opening') {
     const refs = items.flatMap((item): SurfaceRef[] => (item.kind === 'opening' ? [{ on: 'opening', openingId: item.id }] : []));
-    return <FinishEditor {...props} refs={refs} on="opening" />;
+    const inside = items.some((item) => item.kind === 'opening' && floor.openings[item.id]?.kind === 'cutout');
+    return <FinishEditor {...props} refs={refs} on="opening" {...(inside ? { note: 'For a cut-out, this covers its inside, its shelves and any frame.' } : {})} />;
+  }
+  if (first.kind === 'element') {
+    const elements = items.flatMap((item) => (item.kind === 'element' ? floor.elements[item.id] ?? [] : []));
+    const refs = elements.map((element): SurfaceRef => ({ on: 'element', elementId: element.id }));
+    // Only flat areas can be tiled.
+    const areas = elements.every((element) => 'outline' in element);
+    return <FinishEditor {...props} refs={refs} on={areas ? 'floor' : 'opening'} {...(areas ? { note: 'Without a finish of its own, it takes the one of its room.' } : {})} />;
   }
   if (first.kind !== 'wall') return null;
 
@@ -78,6 +86,7 @@ function WallFinish({ face, ...props }: PanelProps & { face: FaceRef }) {
   const [bandId, setBandId] = useState<string | null>(null);
   const wall = floor.walls[face.wallId];
   if (!wall) return null;
+  if (wall.construction === 'glass') return <p className="text-sm">A glass wall has a tint instead of a finish. Set it under Size and position.</p>;
   const unit = project.settings.displayUnit;
   const nameOf = (side: FaceRef['side']) => {
     const id = roomOf(floor, { ...face, side });
@@ -161,7 +170,7 @@ const adding = (project: Project, material: Material): SingleCommand[] => (proje
 
 type Kind = 'none' | 'material' | 'tiles';
 
-function FinishEditor({ editor, project, floor, refs, on }: PanelProps & { refs: SurfaceRef[]; on: 'floor' | 'wall' | 'opening' }) {
+function FinishEditor({ editor, project, floor, refs, on, note }: PanelProps & { refs: SurfaceRef[]; on: 'floor' | 'wall' | 'opening'; note?: string }) {
   const wanted = useStore(editor.store, (state) => state.finishKind);
   const [picking, setPicking] = useState<Kind | null>(null);
   const finishes = refs.map((ref) => finishOf(floor, ref));
@@ -196,6 +205,7 @@ function FinishEditor({ editor, project, floor, refs, on }: PanelProps & { refs:
     <>
       <Section title="Finish">
         <Segments label="Finish" fill value={finish ? kind : same && !picking ? 'none' : picking} options={allowed} onChange={setKind} />
+        {note && <p className="text-sm text-ink-soft">{note}</p>}
         {!same && <p className="text-sm">These have different finishes. A choice here applies to all of them.</p>}
         {!finish && kind !== 'none' && <p className="text-sm text-ink-soft">{kind === 'tiles' ? 'Choose a tile below, or press Tiles to start with a white one.' : 'Choose a material or a colour below.'}</p>}
       </Section>
@@ -230,7 +240,7 @@ const PATTERNS: readonly (readonly [Tiling['pattern'], string])[] = [['grid', 'S
 function TileSettings({ editor, project, floor, refs, tiling, on, set }: PanelProps & { refs: SurfaceRef[]; tiling: Tiling; on: 'floor' | 'wall'; set: (tiling: Tiling) => string | null }) {
   const unit = project.settings.displayUnit;
   const { origin } = tiling;
-  const surfaces = surfacesOf(floor).filter((surface) => refs.some((ref) => surface.refs.some((each) => sameRef(each, ref))));
+  const surfaces = surfacesOf(floor, stairHoles(project, floor.id)).filter((surface) => refs.some((ref) => surface.refs.some((each) => sameRef(each, ref))));
   const [ref] = refs;
   const room = ref && (ref.on === 'floor' || ref.on === 'ceiling') ? floor.rooms[ref.roomId] : undefined;
   const preset = TILE_SIZES.find((each) => each.width === tiling.width && each.height === tiling.height);
@@ -262,7 +272,7 @@ function TileSettings({ editor, project, floor, refs, tiling, on, set }: PanelPr
         <ColourField label="Joint colour" value={tiling.joint.colour} onCommit={(colour) => set({ ...tiling, joint: { ...tiling.joint, colour } })} />
       </Section>
       <Section title="Layout">
-        <Choice label="Pattern" value={tiling.pattern} options={PATTERNS} onChange={(pattern) => { set({ ...tiling, pattern }); }} />
+        <Choice label="Pattern" value={tiling.pattern} options={PATTERNS} onChange={(pattern) => set({ ...tiling, pattern })} />
         <DegreesField value={tiling.rotation} onCommit={(rotation) => set({ ...tiling, rotation })} />
         <Choice
           label="Start from" value={origin.at}
@@ -276,8 +286,8 @@ function TileSettings({ editor, project, floor, refs, tiling, on, set }: PanelPr
         />
         {origin.at === 'surface' && (
           <>
-            <Choice label="Across" value={origin.x} options={[['left', 'Whole tile at the left'], ['right', 'Whole tile at the right'], ['tile', 'Tile in the middle'], ['joint', 'Joint in the middle']]} onChange={(x) => { set({ ...tiling, origin: { ...origin, x } }); }} />
-            <Choice label={on === 'floor' ? 'Up the plan' : 'Upwards'} value={origin.y} options={[['bottom', 'Whole tile at the bottom'], ['top', 'Whole tile at the top'], ['tile', 'Tile in the middle'], ['joint', 'Joint in the middle']]} onChange={(y) => { set({ ...tiling, origin: { ...origin, y } }); }} />
+            <Choice label="Across" value={origin.x} options={[['left', 'Whole tile at the left'], ['right', 'Whole tile at the right'], ['tile', 'Tile in the middle'], ['joint', 'Joint in the middle']]} onChange={(x) => set({ ...tiling, origin: { ...origin, x } })} />
+            <Choice label={on === 'floor' ? 'Up the plan' : 'Upwards'} value={origin.y} options={[['bottom', 'Whole tile at the bottom'], ['top', 'Whole tile at the top'], ['tile', 'Tile in the middle'], ['joint', 'Joint in the middle']]} onChange={(y) => set({ ...tiling, origin: { ...origin, y } })} />
           </>
         )}
         {origin.at === 'point' && (
@@ -290,7 +300,7 @@ function TileSettings({ editor, project, floor, refs, tiling, on, set }: PanelPr
           </>
         )}
         {origin.at === 'wall' && room && (
-          <Choice label="Wall" value={origin.wallId} options={room.boundary.map((id): [WallId, string] => [id, `Wall ${wallNumber(floor, id)}`])} onChange={(wallId) => { set({ ...tiling, origin: { at: 'wall', wallId } }); }} />
+          <Choice label="Wall" value={origin.wallId} options={room.boundary.map((id): [WallId, string] => [id, `Wall ${wallNumber(floor, id)}`])} onChange={(wallId) => set({ ...tiling, origin: { at: 'wall', wallId } })} />
         )}
       </Section>
       <TilesNeeded editor={editor} project={project} floor={floor} surfaces={surfaces} tiling={tiling} set={set}>
@@ -349,31 +359,6 @@ function TilesNeeded({ project, floor, surfaces, tiling, set, children }: PanelP
   );
 }
 const emptySurface = (finish: Tiling): Surface => ({ key: '', on: 'floor', refs: [], finish, cells: [], area: 0, wall: null, level: 0, roomId: null });
-
-function ColourField({ label, value, onCommit }: { label: string; value: string; onCommit: (colour: string) => string | null }) {
-  return (
-    <div className="flex items-end gap-1.5 [&>div]:flex-1">
-      <CommitField
-        label={label} value={value.toUpperCase()}
-        onCommit={(text) => {
-          const colour = parseColour(text);
-          return colour ? onCommit(colour) : 'Enter a colour, such as #B9B9B4 or 185, 185, 180.';
-        }}
-      />
-      <ColourWell label={`${label} picker`} value={value} onPick={onCommit} />
-    </div>
-  );
-}
-
-/** The system's colour chooser. The colour is applied once, when the chooser closes. */
-export function ColourWell({ label, value, onPick }: { label: string; value: string; onPick: (colour: string) => void }) {
-  const [draft, setDraft] = useState<string | null>(null);
-  const finish = () => {
-    if (draft && draft !== value) onPick(draft);
-    setDraft(null);
-  };
-  return <input type="color" aria-label={label} className="h-9 w-9 shrink-0 cursor-pointer rounded border border-control-line bg-paper p-1" value={draft ?? value} onChange={(event) => { setDraft(event.target.value); }} onBlur={finish} />;
-}
 
 const GROUPS: readonly { name: string; test: (material: Material) => boolean }[] = [
   { name: 'Wood', test: (material) => material.category === 'wood' },

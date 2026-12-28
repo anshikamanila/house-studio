@@ -3,14 +3,16 @@ import { UNIT_LABELS, lengthText, type DisplayUnit } from '@house/model';
 import { useEffect, useRef, useState } from 'react';
 import { useStore } from 'zustand';
 import { Button, inputClass } from '../ui/controls.tsx';
-import type { Editor } from './editor.ts';
+import { isBox, isDrawn, type Editor } from './editor.ts';
+
+const ADD = { wall: 'Add wall', partition: 'Add partition', beam: 'Add beam', room: 'Add room', area: 'Add area', corners: 'Add corner' };
 
 /** Exact values for the shape being drawn. Typing a digit while drawing goes straight to the first field. */
 export function DrawPanel({ editor, unit }: { editor: Editor; unit: DisplayUnit }) {
   const draft = useStore(editor.store, (state) => state.draft);
   const typed = useStore(editor.store, (state) => state.typed);
   const first = useRef<HTMLInputElement>(null);
-  const drawing = draft?.kind === 'wall' || draft?.kind === 'room';
+  const drawing = isDrawn(draft);
 
   useEffect(() => {
     if (!drawing) return;
@@ -35,7 +37,9 @@ export function DrawPanel({ editor, unit }: { editor: Editor; unit: DisplayUnit 
     );
   }
   if (!drawing) return null;
-  const labels = draft.kind === 'wall' ? [`Centreline length (${UNIT_LABELS[unit]})`, 'Angle (degrees)'] : [`Clear width (${UNIT_LABELS[unit]})`, `Clear depth (${UNIT_LABELS[unit]})`];
+  const clear = draft.kind === 'room' ? ['Clear width', 'Clear depth'] : ['Width', 'Depth'];
+  const labels = isBox(draft) ? clear.map((name) => `${name} (${UNIT_LABELS[unit]})`) : [`${draft.kind === 'wall' || draft.kind === 'partition' ? 'Centreline length' : 'Length'} (${UNIT_LABELS[unit]})`, 'Angle (degrees)'];
+  const empty = typed.every((text) => text.trim() === '');
   return (
     <form
       className="absolute top-4 left-1/2 flex w-max max-w-[calc(100%-2rem)] -translate-x-1/2 flex-wrap items-end gap-3 rounded-md border border-control-line bg-sheet p-3"
@@ -57,7 +61,7 @@ export function DrawPanel({ editor, unit }: { editor: Editor; unit: DisplayUnit 
           />
         </label>
       ))}
-      <Button variant="primary" type="submit" disabled={typed.every((text) => text.trim() === '')}>{draft.kind === 'wall' ? 'Add wall' : 'Add room'}</Button>
+      <Button variant="primary" type="submit" disabled={empty && !(draft.kind === 'corners' && draft.points.length > 2)}>{draft.kind === 'corners' && empty ? 'Finish area' : ADD[draft.kind]}</Button>
       <Button variant="quiet" onClick={() => { editor.cancel(); }}>Stop</Button>
     </form>
   );

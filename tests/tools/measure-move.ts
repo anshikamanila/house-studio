@@ -7,7 +7,7 @@ import { largePlan } from './large-plan.ts';
 const { project, unique } = largePlan(200);
 const floor = Object.values(project.floors)[0];
 if (!floor) throw new Error('no floor');
-const items = allItems(floor, { walls: true, doors: true, windows: true, rooms: true, image: true });
+const items = allItems(floor, { walls: true, doors: true, windows: true, cutouts: true, elements: true, ceilings: true, rooms: true, image: true });
 
 for (const [name, chosen] of [['all items', items], ['a third of them', items.slice(0, 170)]] as const) {
   const times: number[] = [];

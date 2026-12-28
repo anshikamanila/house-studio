@@ -107,9 +107,11 @@ it('upgrades a version 2 project: ceilings are as high as the walls were', () =>
   delete old.materials;
   for (const each of Object.values(old.floors)) {
     delete each.ceilingHeight;
+    delete each.elements;
     for (const wall of Object.values(each.walls as Record<string, Record<string, unknown>>)) {
       delete wall.left;
       delete wall.right;
+      for (const key of ['construction', 'frame', 'glass', 'dividesRooms']) Reflect.deleteProperty(wall, key);
       wall.height = 2600;
     }
     for (const record of Object.values(each.rooms as Record<string, Record<string, unknown>>)) for (const key of ['floorFinish', 'ceilingFinish', 'ceilingHeight']) Reflect.deleteProperty(record, key);
@@ -117,7 +119,7 @@ it('upgrades a version 2 project: ceilings are as high as the walls were', () =>
   const result = readProject(old);
   if (result.status !== 'ok') throw new Error(JSON.stringify(result));
   const upgraded = result.project.floors[FLOOR];
-  expect(result.project).toMatchObject({ schemaVersion: 3, materials: {} });
+  expect(result.project).toMatchObject({ schemaVersion: 4, materials: {} });
   expect(upgraded?.ceilingHeight).toBe(2600);
   expect(Object.values(upgraded?.walls ?? {}).every((wall) => JSON.stringify([wall.left, wall.right]) === JSON.stringify([BARE_FACE, BARE_FACE]))).toBe(true);
   expect(Object.values(upgraded?.rooms ?? {})[0]).toMatchObject({ floorFinish: null, ceilingFinish: null, ceilingHeight: null });

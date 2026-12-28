@@ -20,6 +20,7 @@ export function createProject(input: { name: string; now: Date; unique: UniqueSo
         walls: {},
         openings: {},
         rooms: {},
+        elements: {},
         groups: {},
         underlay: null,
       },

@@ -41,7 +41,7 @@ export function SeveralPanel({ items, ...props }: PanelProps & { items: readonly
         </Section>
       )}
       {openings.length > 0 && (
-        <Section title={openings.length === 1 ? '1 door or window' : `${openings.length} doors and windows`}>
+        <Section title={openings.some((opening) => opening.kind === 'cutout') ? `${openings.length} ${openings.length === 1 ? 'opening' : 'openings'}` : openings.length === 1 ? '1 door or window' : `${openings.length} doors and windows`}>
           <LengthField label="Width" value={shared(openings, (opening) => opening.width)} unit={unit} onCommit={(width) => setOpenings({ width })} />
           <LengthField label="Opening height" value={shared(openings, (opening) => opening.height)} unit={unit} onCommit={(height) => setOpenings({ height })} />
           <LengthField label="Sill height" value={shared(openings, (opening) => opening.sill)} unit={unit} onCommit={(sill) => setOpenings({ sill })} />

@@ -154,7 +154,7 @@ test('AT-322 and 324: spacing windows evenly, and changing walls together', asyn
   await drawR1(page);
   for (const [x, offset] of [[700, 100], [1700, 900], [4300, 3000]] as const) {
     await place(page, 'Window', x, 0);
-    await setField(page, 'Width (mm)', '600');
+    await setField(page, /^Width \(mm\)$/, '600');
     await setField(page, 'Distance from end A (mm)', String(offset));
     await clear(page);
   }

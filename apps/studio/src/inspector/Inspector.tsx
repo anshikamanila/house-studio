@@ -1,8 +1,8 @@
 import { deriveFloor, type DerivedRoom, type DerivedWall } from '@house/geometry';
-import { clearanceOnWall, exists, facingWalls, isLocked, roomSize, wallNumber, type RoomSide, type Selection } from '@house/interaction';
+import { clearanceOnWall, elementsIn, exists, facingWalls, isLocked, roomSize, wallNumber, type RoomSide, type Selection } from '@house/interaction';
 import {
-  activeRooms, areaText, canJoinAt, lengthText, planLengthChange,
-  type Command, type DisplayUnit, type Floor, type OpeningId, type RoomId, type VertexId, type WallEnd, type WallId, type WallMeasure,
+  ELEMENT_NAMES, activeRooms, areaText, canJoinAt, ceilingOf, clearHeight, lengthText, nameOf, planLengthChange,
+  type Command, type DisplayUnit, type Element, type Floor, type OpeningId, type RoomId, type VertexId, type WallEnd, type WallId, type WallMeasure,
 } from '@house/model';
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { useStore } from 'zustand';
@@ -10,6 +10,8 @@ import { NewRoomButton } from '../editing/NewRoomDialog.tsx';
 import { floorQuestion, type Editor } from '../plan2d/editor.ts';
 import { Button, CommitField, Segments } from '../ui/controls.tsx';
 import { Choice, Fact, LengthFact, LengthField, Section, UnitSwitch, type PanelProps } from './fields.tsx';
+import { ConstructionSection, CutoutSection, DoorSection, WindowSection, hasHingeSide, hingeLabel } from './BuildPanels.tsx';
+import { ElementPanel } from './ElementPanel.tsx';
 import { FinishPanel, canFinish } from './FinishPanel.tsx';
 import { ImagePanel } from './ImagePanel.tsx';
 import { PositionSection } from './PositionSection.tsx';
@@ -39,7 +41,7 @@ export function Inspector({ imageMissing, onImport, ...props }: PanelProps & { i
       <UnitSwitch editor={editor} unit={props.project.settings.displayUnit} />
       {only && (
         <div className="mb-4 flex items-center justify-between">
-          <h2 className="text-lg font-semibold">{selection ? TITLES[selection.kind] : `${selected.length} items`}</h2>
+          <h2 className="text-lg font-semibold">{selection ? titleOf(floor, selection) : `${selected.length} items`}</h2>
           <Button variant="quiet" className="-mr-3" onClick={() => { editor.select(); }}>Close</Button>
         </div>
       )}
@@ -54,13 +56,18 @@ export function Inspector({ imageMissing, onImport, ...props }: PanelProps & { i
   );
 }
 
-const TITLES: Record<Selection['kind'], string> = { wall: 'Wall', vertex: 'Corner', opening: 'Opening', room: 'Room', image: 'Plan image' };
+function titleOf(floor: Floor, item: Selection): string {
+  if (item.kind === 'element') return ELEMENT_NAMES[floor.elements[item.id]?.kind ?? 'platform'];
+  return item.kind === 'opening' && floor.openings[item.id]?.kind === 'cutout' ? 'Cut-out' : TITLES[item.kind];
+}
+const TITLES: Record<Exclude<Selection['kind'], 'element'>, string> = { wall: 'Wall', vertex: 'Corner', opening: 'Opening', room: 'Room', image: 'Plan image' };
 
 function Panel({ selection, imageMissing, onImport, ...props }: PanelProps & { selection: Selection | null; imageMissing: boolean; onImport: (file: File) => Promise<void> }) {
   switch (selection?.kind) {
     case 'wall': return <WallPanel {...props} id={selection.id} />;
     case 'vertex': return <CornerPanel {...props} id={selection.id} />;
     case 'opening': return <OpeningPanel {...props} id={selection.id} />;
+    case 'element': return <ElementPanel {...props} id={selection.id} />;
     case 'room': return <RoomPanel {...props} id={selection.id} />;
     case 'image': return <ImagePanel {...props} missing={imageMissing} onImport={onImport} />;
     case undefined: return <PlanPanel {...props} imageMissing={imageMissing} onImport={onImport} />;
@@ -115,6 +122,7 @@ function WallPanel({ editor, project, floor, id }: PanelProps & { id: WallId }) 
           onCommit={(sideways) => run({ type: 'wall.move', floorId: floor.id, wallId: id, sideways })}
         />
       </Section>
+      <ConstructionSection editor={editor} floor={floor} unit={unit} wall={stored} />
       {facing.length > 0 && (
         <Section title="Clear distance to facing walls">
           {facing.map(({ id: other, gap, side }) => (
@@ -127,11 +135,11 @@ function WallPanel({ editor, project, floor, id }: PanelProps & { id: WallId }) 
         </Section>
       )}
       {openings.length > 0 && (
-        <Section title="Doors and windows">
+        <Section title={openings.some((opening) => opening.kind === 'cutout') ? 'Doors, windows and cut-outs' : 'Doors and windows'}>
           <ul className="-mx-3">
             {openings.map((opening) => (
               <EntityButton key={opening.id} onClick={() => { editor.select({ kind: 'opening', id: opening.id }); }}>
-                {opening.kind === 'door' ? 'Door' : 'Window'}, {lengthText(opening.width, unit)} wide
+                {capital(nameOf(opening))}, {lengthText(opening.width, unit)} wide
               </EntityButton>
             ))}
           </ul>
@@ -176,37 +184,39 @@ function OpeningPanel({ editor, project, floor, id }: PanelProps & { id: Opening
   const run = committer(editor);
   const update = (change: Partial<Omit<Extract<Command, { type: 'opening.update' }>, 'type' | 'floorId' | 'openingId'>>) =>
     run({ type: 'opening.update', floorId: floor.id, openingId: id, ...change });
-  const kind = opening.kind === 'door' ? 'door' : 'window';
   const space = clearanceOnWall(floor, id);
   return (
     <>
-      <Section title={opening.kind === 'door' ? 'Door' : 'Window'}>
+      <Section title={capital(nameOf(opening))}>
         <LengthField label="Width" value={opening.width} unit={unit} onCommit={(width) => update({ width })} />
         <LengthField label="Height" value={opening.height} unit={unit} onCommit={(height) => update({ height })} />
-        <LengthField label={opening.kind === 'door' ? 'Threshold height' : 'Sill height'} value={opening.sill} unit={unit} onCommit={(sill) => update({ sill })} />
+        <LengthField label={opening.kind === 'door' ? 'Threshold height' : opening.kind === 'window' ? 'Sill height' : 'Height above the floor'} value={opening.sill} unit={unit} onCommit={(sill) => update({ sill })} />
         <LengthField
           label="Distance from end A" value={opening.offset} unit={unit}
           hint={`Along the wall’s centreline. This wall allows ${lengthText(wall.usable.from, unit)} to ${lengthText(wall.usable.to - opening.width, unit)}.`}
           onCommit={(offset) => update({ offset })}
         />
       </Section>
+      {opening.kind === 'door' && <DoorSection editor={editor} floor={floor} unit={unit} door={opening} wall={wall} update={update} />}
       {space && (
         <Section title="Clear space beside it">
           <LengthField label="Towards end A" value={tidy(space.before)} unit={unit} onCommit={(value) => update({ offset: opening.offset - space.before + value })} />
           <LengthField label="Towards end B" value={tidy(space.after)} unit={unit} onCommit={(value) => update({ offset: opening.offset + space.after - value })} />
-          <p className="text-sm text-ink-soft">Up to the inside corner, or to the next door or window.</p>
+          <p className="text-sm text-ink-soft">Up to the inside corner, or to the next opening.</p>
           <Button onClick={() => { editor.run({ type: 'opening.update', floorId: floor.id, openingId: id, offset: (wall.usable.from + wall.usable.to - opening.width) / 2 }); }}>Centre on wall</Button>
         </Section>
       )}
       {opening.kind === 'door' && (
         <Section title="Swing">
-          <Choice label="Hinges" value={opening.hinge} options={[['start', 'Nearer end A'], ['end', 'Nearer end B']]} onChange={(hinge) => { update({ hinge }); }} />
-          <Choice label="Opens towards" value={opening.swingSide} options={[['left', 'Left, looking from A to B'], ['right', 'Right, looking from A to B']]} onChange={(swingSide) => { update({ swingSide }); }} />
+          {hasHingeSide(opening.spec.type) && <Choice label={hingeLabel(opening.spec.type)} value={opening.hinge} options={[['start', 'Nearer end A'], ['end', 'Nearer end B']]} onChange={(hinge) => update({ hinge })} />}
+          <Choice label="Opens towards" value={opening.swingSide} options={[['left', 'Left, looking from A to B'], ['right', 'Right, looking from A to B']]} onChange={(swingSide) => update({ swingSide })} />
         </Section>
       )}
+      {opening.kind === 'window' && <WindowSection unit={unit} spec={opening.spec} update={update} />}
+      {opening.kind === 'cutout' && <CutoutSection unit={unit} cutout={opening} thickness={wall.thickness} update={update} />}
       <div className="flex gap-2">
         <Button onClick={() => { editor.select({ kind: 'wall', id: opening.wallId }); }}>Select wall</Button>
-        <Button variant="danger" onClick={() => { editor.act('delete'); }}>Delete {kind}</Button>
+        <Button variant="danger" onClick={() => { editor.act('delete'); }}>Delete {nameOf(opening)}</Button>
       </div>
     </>
   );
@@ -239,9 +249,11 @@ function RoomPanel({ editor, project, floor, id }: PanelProps & { id: RoomId }) 
           <Fact label="Net area" value={areaText(room.netArea, unit)} />
           <LengthFact label="Net perimeter" value={room.netPerimeter} unit={unit} />
           <Fact label="Centreline area" value={areaText(room.centreArea, unit)} />
+          {clearHeight(floor, id) < ceilingOf(floor, id) && <LengthFact label="Clear height" value={clearHeight(floor, id)} unit={unit} />}
         </dl>
         <p className="text-sm text-ink-soft">Net values are measured inside the wall faces and include doorways in the perimeter.</p>
       </Section>
+      <ElementList title="In this room" editor={editor} elements={elementsIn(floor, [{ kind: 'room', id }])} />
       <Section title="Walls around it">
         <ul className="-mx-3">{room.boundary.map((wallId) => <WallButton key={wallId} editor={editor} floor={floor} id={wallId as WallId} unit={unit} />)}</ul>
       </Section>
@@ -260,6 +272,17 @@ function CeilingField({ editor, project, floor, id }: PanelProps & { id: RoomId 
       <LengthField label="Ceiling height" value={own ?? floor.ceilingHeight} unit={unit} hint={own === null ? 'The same as the rest of this floor.' : 'Only for this room.'} onCommit={set} />
       {own !== null && <Button onClick={() => { set(null); }}>Use the floor’s height of {lengthText(floor.ceilingHeight, unit)}</Button>}
     </div>
+  );
+}
+
+const capital = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
+
+function ElementList({ title, editor, elements }: { title: string; editor: Editor; elements: readonly Element[] }) {
+  if (elements.length === 0) return null;
+  return (
+    <Section title={title}>
+      <ul className="-mx-3">{elements.map((element) => <EntityButton key={element.id} onClick={() => { editor.select({ kind: 'element', id: element.id }); }}>{element.name}</EntityButton>)}</ul>
+    </Section>
   );
 }
 
@@ -310,6 +333,7 @@ function PlanPanel({ editor, project, floor, imageMissing, onImport }: PanelProp
         <CommitField label="Project name" value={project.name} onCommit={(name) => run({ type: 'project.rename', name })} />
         <p className="text-sm text-ink-soft">Created {date.format(new Date(project.createdAt))}</p>
       </Section>
+      <ElementList title="Platforms, ceilings, columns, beams and stairs" editor={editor} elements={Object.values(floor.elements)} />
       {walls.length > 0 && (
         <Section title="All walls">
           <ul className="-mx-3">{walls.map((id) => <WallButton key={id} editor={editor} floor={floor} id={id} unit={unit} />)}</ul>

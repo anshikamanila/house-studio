@@ -141,7 +141,7 @@ How it was built:
 
 ### Phase 6: Architectural elements
 
-Not started. The user asked for tiles, so Phases 7 and 8 were built first. They did not need anything from this phase.
+Built, both priorities. The user asked for tiles, so Phases 7 and 8 came first. Details are in `DATA_MODEL.md` section 9.5.
 
 | Step | Priority | Deliverable |
 | --- | --- | --- |
@@ -245,6 +245,7 @@ PDF to scale, PNG and CSV export; accessibility audit; performance pass; Firefox
 | 2026-12-28 | 2 | Several floors with levels, copying, and an outline of the floor below; named versions with preview, restore and delete; backups include versions. AT-200 to AT-215 pass; browser tests pass in Chromium and WebKit | See below |
 | 2026-12-28 | 3 | Feet and inches; rooms from typed sizes or a list of walls; positions and distances by typing; dimensions edited on the plan; selecting, moving, turning, copying, grouping, locking, aligning and deleting several items; menu, toolbar and shortcuts; measuring, snap distance, show and select filters. AT-300 to AT-335 pass; browser tests pass in Chromium and WebKit | See below |
 | 2026-12-28 | 4, 5, 7, 8 | 3D editor with split view, dragging, near walls hidden and a walkthrough; straight-on wall view with typed and dragged windows and doors; paint, wood, stone and picture materials on floors, ceilings and each side of a wall; tiled strips; real tile layouts with cuts, spare and boxes; quantities list with CSV. A visible unit switch, and typed values above information in the panel. Schema version 3. Browser tests pass in Chromium and WebKit | See below |
+| 2026-12-28 | 6 | Cut-outs and niches in any outline, with glass and shelves; solid, timber, metal and glass partitions that may stand inside a room; seven door types with direction, handle, hinges, lock and clear width; window panes, frames, glass, grilles and shutters; raised and sunken areas with steps; false ceilings, columns and beams; stairs that open the floor above and can be walked up. Schema version 4. AT-600 to AT-610 pass; browser tests pass in Chromium and WebKit | See below |
 | 2026-12-28 | Planning | Phases 3 to 13 revised to include the user's additions; data model, architecture, requirements and acceptance criteria extended | Not built yet |
 
 ### Phase 0 limitations
@@ -355,7 +356,31 @@ Other limits:
 - Tile counts use one whole tile for every cut piece, so offcuts are not reused. The list says to check on site.
 - Very small tiles on a very large surface are not laid out one by one. The panel says so instead of showing a count.
 - Ceilings show only while walking inside. From above they would hide the rooms.
-- Doors and windows in 3D have plain standard frames, not a chosen product. Door types come in Phase 6.
 - Floors have no thickness, and there is no roof.
 - The right-click menu opens only on the plan. In 3D and in the wall view, use the toolbar.
-- Walking stays on one floor, because there are no stairs yet.
+- Walking stayed on one floor until Phase 6 added stairs.
+
+### Phase 6 measurements
+
+The same large plan, measured in turn with the commit before this phase on the development Mac:
+
+| Measure | Before | After |
+| --- | --- | --- |
+| Turning the 3D view, three runs, 95th percentile | 17.0 to 17.1 ms | 16.9 to 17.6 ms |
+| Working out one step of dragging 512 items | median 3.7 ms, 95th percentile 4.7 ms | median 4.2 ms, 95th percentile 5.2 ms |
+
+At the end of the phase, 408 unit tests and 157 browser tests pass.
+
+### Phase 6 limitations
+
+- Columns and beams are for layout only. The app makes no claim about what they can carry, and does not check stairs against building rules.
+- Riser faces and the sides of platforms and stairs are not in the tile quantities.
+- A platform or false ceiling that covers only part of a room does not reduce the area of the wall finishes behind it. One that covers the whole room does.
+- Where a partition meets a wall, the small area of contact is not taken off that wall's finish.
+- The app does not check that a sliding door has clear wall beside it to slide along. A pocket door is checked.
+- Stairs are straight or make one quarter turn. There are no spiral stairs, winders, stringers under open treads, or railings.
+- A shape drawn in a cut-out uses straight sides. Curves are limited to arches and ellipses.
+- Shelves are fixed, level and evenly spread. Configurable shelving comes in Phase 9.
+- Timber and metal frames stand 8 mm in front of the wall faces so that they can be seen.
+- While walking, low partitions stop a person even where they could step over.
+- The elements stand on the plan and in 3D. The wall view shows partitions, doors, windows and cut-outs, but not columns, beams or stairs in front of the wall.

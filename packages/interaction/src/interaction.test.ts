@@ -8,7 +8,7 @@ import {
 } from './index.ts';
 
 const FLOOR: FloorId = 'floor_1';
-const ALL: SelectionFilter = { walls: true, doors: true, windows: true, rooms: true, image: true };
+const ALL: SelectionFilter = { walls: true, doors: true, windows: true, cutouts: true, elements: true, ceilings: true, rooms: true, image: true };
 let history: History;
 let n: number;
 const unique = () => String((n += 1));
@@ -45,7 +45,7 @@ const add = (wallId: WallId, kind: 'door' | 'window', offset: number, width: num
   return { kind: 'opening', id: Object.keys(floor().openings).at(-1) as OpeningId };
 };
 const theRoom = (): Selection => {
-  const [room] = allItems(floor(), { ...ALL, walls: false, doors: false, windows: false });
+  const [room] = allItems(floor(), { ...ALL, walls: false, doors: false, windows: false, cutouts: false, elements: false, ceilings: false });
   if (!room) throw new Error('no room');
   return room;
 };
@@ -151,7 +151,7 @@ describe('deleting', () => {
   });
   it('keeps a wall shared with another room', () => {
     draw(100, [3000, 0], [3000, 4000]);
-    const [room] = allItems(floor(), { ...ALL, walls: false, doors: false, windows: false });
+    const [room] = allItems(floor(), { ...ALL, walls: false, doors: false, windows: false, cutouts: false, elements: false, ceilings: false });
     if (!room) throw new Error('no room');
     const deletion = planned(room);
     expect(deletion.question?.detail).toMatch(/Walls shared with other rooms stay/);
@@ -291,7 +291,7 @@ describe('what the panels and the wall view ask', () => {
   });
   it('a room that is not a rectangle has no width and depth', () => {
     draw(200, [5000, 0], [8000, 2000], [5000, 4000]);
-    const triangle = allItems(floor(), { ...ALL, walls: false, doors: false, windows: false }).map((room) => roomSize(floor(), idOf(room) as RoomId));
+    const triangle = allItems(floor(), { ...ALL, walls: false, doors: false, windows: false, cutouts: false, elements: false, ceilings: false }).map((room) => roomSize(floor(), idOf(room) as RoomId));
     expect(triangle.filter((size) => size === null)).toHaveLength(1);
   });
   it('AT-500: the next wall is the one the viewer finds round the corner', () => {

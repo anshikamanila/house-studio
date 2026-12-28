@@ -1,5 +1,5 @@
 import { boundsOf, type Point } from '@house/geometry';
-import { boundsOfItems, planDuplicate, planMove, planTurn, references, wallsIn, type Selection } from '@house/interaction';
+import { boundsOfItems, planDuplicate, planMove, planTurn, references, turnable, wallsIn, type Selection } from '@house/interaction';
 import { activeRooms, type Floor } from '@house/model';
 import { useState } from 'react';
 import { CommitField } from '../ui/controls.tsx';
@@ -29,7 +29,7 @@ export function PositionSection({ editor, project, floor, items }: PanelProps & 
   const from = places.find((place) => place.key === key) ?? places[0];
   if (!anchor || !from) return null;
   const move = (x: number, y: number) => editor.carry(planMove(floor, items, { x, y }));
-  const canTurn = wallsIn(floor, items).length > 0;
+  const canTurn = wallsIn(floor, items).length + turnable(floor, items).length > 0;
   return (
     <Section title="Position">
       <Choice label="Measure from" value={from.key} options={places.map((place) => [place.key, place.name] as const)} onChange={setKey} />

@@ -165,6 +165,9 @@ Derived data is not saved. The dashboard thumbnail is the exception: it is a cac
 
 - `scene3d` turns derived geometry into plain vertex data. Only changed entities are rebuilt.
 - `Stage` is the only code that touches three.js. It draws a frame when something changes, not all the time. The camera place is kept for each open project, so leaving 3D and coming back shows the same view.
+- `areasOf` in `finishes` decides which part of each floor and ceiling is left after platforms, steps, columns, stairs and stair openings. Finishes, quantities and 3D all start from it.
+- `walk` returns the floor, position and level of a person, so stairs and steps are ordinary walking. `Stage` tells the editor when the floor changes.
+- What a tool will place next is kept in the editor's `options` (`plan2d/newItems.ts`), and is chosen in `ToolOptions.tsx`.
 - `WallRun` groups connected walls in one line that share a face, so a wall divided by partitions reads as one elevation. Its coordinates convert exactly to each wall's own u.
 - Elevation is a 2D canvas with an orthographic transform, not a 3D view with a fixed camera. It uses the same shared selection code and exact measurements as the plan. The 3D camera turns to face the wall first, then the elevation replaces it. The interface calls it the wall view.
 - 2D Plan, 3D Editor and Virtual Mode are three modes of one open project. Virtual Mode does not edit the design. It may open doors, switch lights and save viewpoints.

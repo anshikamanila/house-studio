@@ -7,8 +7,9 @@ import { Inspector } from '../inspector/Inspector.tsx';
 import { DrawPanel } from '../plan2d/DrawPanel.tsx';
 import { SelectionTools } from '../editing/SelectionTools.tsx';
 import { ShortcutsDialog } from '../editing/ShortcutsDialog.tsx';
-import { createEditor, floorBelow, type Editor, type Tool } from '../plan2d/editor.ts';
+import { createEditor, floorBelow, isDrawn, type Editor, type Tool } from '../plan2d/editor.ts';
 import { readImageFile } from '../plan2d/importImage.ts';
+import { ToolOptions } from '../plan2d/ToolOptions.tsx';
 import { PlanCanvas } from '../plan2d/PlanCanvas.tsx';
 import { useImage } from '../plan2d/useImage.ts';
 import { toPlan } from '../plan2d/view.ts';
@@ -199,8 +200,9 @@ export function Workspace({ session, onReload }: { session: Session; onReload: (
               )}
               {mode === 'wall' && face && <div className="min-w-0 flex-1"><WallView editor={editor} project={shown} base={project} floor={floor} face={face} /></div>}
             </div>
+            <ToolOptions editor={editor} unit={shown.settings.displayUnit} />
             <SelectionTools editor={editor} project={shown} floor={floor} />
-            <Hint editor={editor} onUndo={undo} empty={Object.keys(floor.walls).length === 0 && !floor.underlay} />
+            <Hint editor={editor} onUndo={undo} empty={Object.keys(floor.walls).length + Object.keys(floor.elements).length === 0 && !floor.underlay} />
           </div>
         </main>
         <ImagesContext value={session.images}>{inspector}</ImagesContext>
@@ -250,9 +252,16 @@ const HINTS: Partial<Record<Tool, string>> = {
   room: 'Drag, or click two opposite corners. Type a size to set it exactly.',
   door: 'Click a wall to place a door.',
   window: 'Click a wall to place a window.',
+  cutout: 'Click a wall to cut an opening or a niche in it.',
+  partition: 'Click to start a partition, then click or type a length. Press Escape to stop.',
+  platform: 'Drag, or click two opposite corners. Give a height below zero afterwards for a sunken area.',
+  ceiling: 'Click a room to lower its ceiling, or draw a smaller area.',
+  column: 'Click to place a column.',
+  beam: 'Click where the beam starts and ends.',
+  stair: 'Click where the first step begins. The arrow shows the way up.',
   measure: 'Click two points to measure between them.',
   tiles: 'Click a room to tile its floor, or a wall to tile that side of it.',
-  paint: 'Click a room, a wall, a door or a window to choose its finish.',
+  paint: 'Click a room, a wall, an opening or an element to choose its finish.',
   calibrate: 'Click two points on the image that are a known distance apart.',
 };
 
@@ -267,7 +276,7 @@ function Hint({ editor, empty, onUndo }: { editor: Editor; empty: boolean; onUnd
   const notice = useStore(editor.store, (state) => state.notice);
   const tool = useStore(editor.store, (state) => state.tool);
   const chosen = useStore(editor.store, (state) => (state.tool === 'tiles' || state.tool === 'paint') && state.selected.length > 0);
-  const drawing = useStore(editor.store, (state) => state.draft?.kind === 'wall' || state.draft?.kind === 'room' || state.draft?.kind === 'measure');
+  const drawing = useStore(editor.store, (state) => (isDrawn(state.draft) && state.draft.kind !== 'corners') || state.draft?.kind === 'measure');
   const hint = drawing || chosen ? undefined : HINTS[tool] ?? (empty ? 'Choose Wall or Room to start drawing, or import a plan image to trace.' : undefined);
   const box = 'pointer-events-none absolute bottom-4 left-1/2 w-max max-w-[calc(100%-2rem)] -translate-x-1/2 rounded border bg-sheet px-4 py-2';
   return (

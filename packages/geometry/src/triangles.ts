@@ -18,7 +18,7 @@ export function triangulate(rings: readonly (readonly Point[])[]): Point[][] {
 }
 
 /** Keeps the part of a ring where `side` is not negative. */
-function clip(ring: readonly Point[], side: (p: Point) => number): Point[] {
+export function clip(ring: readonly Point[], side: (p: Point) => number): Point[] {
   const kept: Point[] = [];
   ring.forEach((a, index) => {
     const b = ring[(index + 1) % ring.length] ?? a;

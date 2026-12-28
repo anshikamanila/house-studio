@@ -1,6 +1,8 @@
+import { outsideCells } from './cells.ts';
 import type { DerivedWall } from './structure.ts';
 import { EPS_LENGTH } from './tolerance.ts';
-import { along, distance, dot, scale, subtract, type Point } from './vec.ts';
+import { clipToBox } from './triangles.ts';
+import { along, distance, dot, scale, signedArea, subtract, type Point } from './vec.ts';
 
 export type WallSide = 'left' | 'right';
 
@@ -72,7 +74,14 @@ export function wallRun(walls: ReadonlyMap<string, DerivedWall>, wallId: string,
   return { faces: placed, origin, direction: own.direction, length: last ? last.from + last.face.length : own.length };
 }
 
-export interface Hole { u: number; width: number; bottom: number; top: number }
+export interface Hole {
+  u: number;
+  width: number;
+  bottom: number;
+  top: number;
+  /** The outline of a hole that does not fill its box, in the same positions. */
+  ring?: readonly Point[];
+}
 
 /** Divides a rectangle between two heights into smaller ones that leave out the holes, which must not overlap across. */
 export function panels(length: number, bottom: number, top: number, holes: readonly Hole[]): Point[][] {
@@ -84,6 +93,10 @@ export function panels(length: number, bottom: number, top: number, holes: reado
   let at = 0;
   for (const hole of [...holes].sort((a, b) => a.u - b.u)) {
     add(at, hole.u, bottom, top);
+    if (hole.ring) {
+      const cells = outsideCells(hole.ring, { minX: hole.u, maxX: hole.u + hole.width, minY: hole.bottom, maxY: hole.top });
+      result.push(...cells.map((cell) => clipToBox(cell, 0, bottom, length, top)).filter((cell) => cell.length > 2 && signedArea(cell) > 1e-6));
+    }
     add(hole.u, hole.u + hole.width, bottom, hole.bottom);
     add(hole.u, hole.u + hole.width, hole.top, top);
     at = Math.max(at, hole.u + hole.width);

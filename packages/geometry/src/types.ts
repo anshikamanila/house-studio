@@ -9,6 +9,8 @@ export interface WallShape {
   readonly startId: string;
   readonly endId: string;
   readonly thickness: number;
+  /** False for a low partition that stands inside a room. */
+  readonly dividesRooms?: boolean;
 }
 export interface OpeningShape {
   readonly id: string;

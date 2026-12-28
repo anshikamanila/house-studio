@@ -1,7 +1,10 @@
-import { EPS_LENGTH, MIN_WALL_LENGTH, deriveFloor, findWallConflict } from '@house/geometry';
+import { EPS_LENGTH, MIN_POCKET_WALL, MIN_WALL_LENGTH, areasOverlap, deriveFloor, findWallConflict, isSimple, pocketLength, shapeRing } from '@house/geometry';
+import { areaRings, ceilingOver, stepsOf } from './elements.ts';
 import type { OpeningId } from './ids.ts';
 import { finishesIn } from './finishes.ts';
-import type { Floor, Project } from './schema.ts';
+import type { Element, Floor, Project } from './schema.ts';
+import { nameOf } from './topology.ts';
+import { lengthText } from './units.ts';
 
 export interface Violation {
   message: string;
@@ -34,7 +37,7 @@ export function findViolations(project: Project): Violation[] {
   }
   checkKeys(project.floors, add);
   for (const [, floor] of floors) {
-    found.push(...floorViolations(floor));
+    found.push(...floorViolations(floor).map(({ message, entityIds, lengths }) => ({ message: message.replace(/\{(\d)\}/g, (_, index: string) => lengthText(lengths[Number(index)] ?? 0, project.settings.displayUnit)), entityIds })));
     if (floor.underlay && !project.assets[floor.underlay.assetId]) {
       add('A floor-plan image refers to a missing file.', floor.id, floor.underlay.assetId);
     }
@@ -44,21 +47,25 @@ export function findViolations(project: Project): Violation[] {
   return found;
 }
 
-const checked = new WeakMap<Floor, Violation[]>();
+/** Lengths are put into the message last, because the result is kept while the unit may change. */
+interface FloorViolation extends Violation { lengths: number[] }
+const checked = new WeakMap<Floor, FloorViolation[]>();
 
-function floorViolations(floor: Floor): Violation[] {
+function floorViolations(floor: Floor): FloorViolation[] {
   let found = checked.get(floor);
   if (found) return found;
   found = [];
   const list = found;
-  checkFloor(floor, (message, ...entityIds) => list.push({ message, entityIds }));
-  if (found.length === 0) checkGeometry(floor, (message, ...entityIds) => list.push({ message, entityIds }));
+  const add: Add = (message, ...entityIds) => list.push({ message, entityIds, lengths: [] });
+  checkFloor(floor, add);
+  if (found.length === 0) checkGeometry(floor, add, (message, lengths, ...entityIds) => list.push({ message, entityIds, lengths }));
+  if (found.length === 0) checkElements(floor, add);
   checked.set(floor, found);
   return found;
 }
 
 /** Rules that depend on where walls meet. Runs only once references are known to be sound. */
-function checkGeometry(floor: Floor, add: Add) {
+function checkGeometry(floor: Floor, add: Add, addWith: (message: string, lengths: number[], ...entityIds: string[]) => void) {
   const conflict = findWallConflict(floor);
   if (conflict) {
     add(conflict.kind === 'angle' ? 'Two walls would meet at too sharp an angle.' : 'Walls would cross or touch without a corner.', ...conflict.walls); // rules 5, 6
@@ -66,9 +73,21 @@ function checkGeometry(floor: Floor, add: Add) {
   }
   const { openings } = deriveFloor(floor);
   for (const { id, wall, offset, width } of openings.values()) {
-    if (offset >= wall.usable.from - EPS_LENGTH && offset + width <= wall.usable.to + EPS_LENGTH) continue;
-    const kind = floor.openings[id as OpeningId]?.kind ?? 'opening';
-    add(`A ${kind} would not fit in its wall.`, id); // rule 7
+    const stored = floor.openings[id as OpeningId];
+    if (!stored) continue;
+    if (offset < wall.usable.from - EPS_LENGTH || offset + width > wall.usable.to + EPS_LENGTH) {
+      add(`A ${nameOf(stored)} would not fit in its wall.`, id); // rule 7
+      continue;
+    }
+    if (stored.kind !== 'door' || stored.spec.type !== 'pocket') continue;
+    // Rule 16: the open leaf stands inside the wall.
+    const others = [...openings.values()].filter((each) => each.wall === wall && each.id !== id);
+    const clear = stored.hinge === 'start'
+      ? offset - Math.max(wall.usable.from, ...others.filter((each) => each.offset < offset).map((each) => each.offset + each.width))
+      : Math.min(wall.usable.to, ...others.filter((each) => each.offset > offset).map((each) => each.offset)) - offset - width;
+    const needed = pocketLength(width, stored.height);
+    if (clear < needed - EPS_LENGTH) addWith(`A pocket door needs {0} of clear wall beside it, towards end ${stored.hinge === 'start' ? 'A' : 'B'}. There is {1}.`, [needed, Math.max(0, clear)], id);
+    else if (wall.thickness < MIN_POCKET_WALL - EPS_LENGTH) addWith('A pocket door needs a wall at least {0} thick.', [MIN_POCKET_WALL], id, wall.id);
   }
 }
 
@@ -81,12 +100,12 @@ function checkKeys(table: Record<string, { id: string }>, add: Add) {
 }
 
 function checkFloor(floor: Floor, add: Add) {
-  for (const table of [floor.vertices, floor.walls, floor.openings, floor.rooms, floor.groups]) checkKeys(table, add);
+  for (const table of [floor.vertices, floor.walls, floor.openings, floor.rooms, floor.elements, floor.groups]) checkKeys(table, add);
 
   const grouped = new Set<string>();
   for (const { id, members } of Object.values(floor.groups)) {
     for (const member of members) {
-      if (!(member in floor.walls) && !(member in floor.openings)) add('A group refers to a missing item.', id, member); // rule 12
+      if (!(member in floor.walls) && !(member in floor.openings) && !(member in floor.elements)) add('A group refers to a missing item.', id, member); // rule 12
       if (grouped.has(member)) add('An item is in two groups, or in one group twice.', id, member); // rule 12
       grouped.add(member);
     }
@@ -114,6 +133,11 @@ function checkFloor(floor: Floor, add: Add) {
     if (!used.has(vertex.id)) add('A corner is not used by any wall.', vertex.id); // rule 2
   }
 
+  for (const { id, construction, frame, glass } of Object.values(floor.walls)) {
+    if ((construction === 'glass') !== (glass !== null) || (construction === 'solid' && frame) || ((construction === 'timber' || construction === 'metal') && !frame)) {
+      add('The frame or glass does not match what the wall is made of.', id); // rule 20
+    } else if (frame && frame.spacing <= frame.post) add('The posts of a wall must be further apart than they are wide.', id); // rule 20
+  }
   for (const wall of Object.values(floor.walls)) {
     for (const face of [wall.left, wall.right]) {
       const bands = [...face.bands].sort((a, b) => a.bottom - b.bottom);
@@ -132,8 +156,15 @@ function checkFloor(floor: Floor, add: Add) {
       continue;
     }
     if (opening.sill + opening.height > wall.height + EPS_LENGTH) {
-      add(`A ${opening.kind} would be higher than its wall.`, opening.id); // rule 9
+      add(`A ${nameOf(opening)} would be higher than its wall.`, opening.id); // rule 9
     }
+    if (opening.kind === 'cutout') {
+      const { shape, niche } = opening.spec;
+      if (niche && niche.depth > wall.thickness - EPS_LENGTH) add('A niche must be shallower than its wall. Make it go right through instead.', opening.id); // rule 15
+      if (niche && wall.construction === 'glass') add('A glass wall cannot hold a niche.', opening.id);
+      if (shape.type === 'polygon' && !isSimple(shapeRing(shape, opening.width, opening.height))) add('The outline of a cut-out must not cross itself.', opening.id);
+    }
+    if (opening.kind === 'door' && opening.spec.type === 'pocket' && wall.construction === 'glass') add('A pocket door cannot slide into a glass wall.', opening.id); // rule 16
     const spans = byWall.get(wall.id) ?? [];
     spans.push({ id: opening.id, from: opening.offset, to: opening.offset + opening.width });
     byWall.set(wall.id, spans);
@@ -144,5 +175,42 @@ function checkFloor(floor: Floor, add: Add) {
       const next = spans[index + 1];
       if (next && next.from < span.to - EPS_LENGTH) add('Two openings would overlap.', span.id, next.id); // rule 8
     });
+  }
+}
+
+/** Rules 17 to 19. Runs only once walls are known to be sound. */
+function checkElements(floor: Floor, add: Add) {
+  const covering = Object.values(floor.elements).flatMap((element) => ('outline' in element ? [element] : []));
+  for (const element of Object.values(floor.elements)) {
+    if (element.kind === 'stair' && element.turn !== 'none' && element.after > element.risers - 3) add('Stairs that turn need at least one step before and after the landing.', element.id); // rule 19
+    if (element.kind === 'beam' && Math.hypot(element.to.x - element.from.x, element.to.y - element.from.y) < MIN_WALL_LENGTH - EPS_LENGTH) add(`A beam must be at least ${MIN_WALL_LENGTH} mm long.`, element.id);
+  }
+  if (covering.length === 0) return;
+  const { walls } = deriveFloor(floor);
+  const dividers = [...walls.values()].filter((wall) => floor.walls[wall.id as keyof Floor['walls']]?.dividesRooms);
+  const areas: { element: Element; rings: readonly (readonly { x: number; y: number }[])[] }[] = [];
+  for (const element of covering) {
+    const { outline } = element;
+    if (element.kind === 'ceiling') {
+      if (element.thickness > element.drop + EPS_LENGTH) add('A false ceiling cannot be thicker than its drop.', element.id); // rule 18
+      if (element.drop > ceilingOver(floor, outline) - EPS_LENGTH) add(`${element.name} would leave no height beneath it.`, element.id); // rule 18
+    }
+    if (outline.kind === 'room') {
+      if (!(outline.roomId in floor.rooms)) add('An element refers to a missing room.', element.id, outline.roomId);
+      if (element.kind === 'platform' && element.steps) add('Steps need an area that was drawn, not a whole room.', element.id); // rule 19
+    } else if (!isSimple(outline.points)) {
+      add(`The outline of ${element.name} must not cross itself.`, element.id); // rule 17
+      continue;
+    } else {
+      if (element.kind === 'platform' && element.steps && element.steps.side >= outline.points.length) add('The steps refer to a side that does not exist.', element.id); // rule 19
+      const rings = [outline.points, ...(element.kind === 'platform' ? stepsOf(element).map((step) => step.ring) : [])];
+      const wall = dividers.find((each) => rings.some((ring) => areasOverlap([ring], [each.outline])));
+      if (wall) add(`${element.name} and a wall would overlap. Move or resize one of them.`, element.id, wall.id); // rule 17
+    }
+    const rings = areaRings(floor, outline);
+    if (!rings) continue;
+    const other = areas.find((each) => each.element.kind === element.kind && areasOverlap(each.rings, rings));
+    if (other) add(`${other.element.name} and ${element.name} would overlap.`, other.element.id, element.id); // rule 17
+    areas.push({ element, rings });
   }
 }

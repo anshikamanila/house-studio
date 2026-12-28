@@ -254,7 +254,8 @@ it('AT-X6: upgrades a version 1 project without losing anything', () => {
   old.schemaVersion = 1;
   for (const each of Object.values(old.floors)) {
     Reflect.deleteProperty(each, 'groups');
-    for (const table of [each.walls, each.openings]) for (const entity of Object.values(table ?? {})) Reflect.deleteProperty(entity, 'locked');
+    for (const table of [each.walls, each.openings]) for (const entity of Object.values(table ?? {})) for (const key of ['locked', 'construction', 'frame', 'glass', 'dividesRooms', 'spec']) Reflect.deleteProperty(entity, key);
+    Reflect.deleteProperty(each, 'elements');
   }
   const input = JSON.stringify(old);
   expect(readProject(old)).toEqual({ status: 'ok', project: history.project });

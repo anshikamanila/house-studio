@@ -31,6 +31,20 @@ const migrations: Migrations = {
     }
     return { ...document, materials: {} };
   },
+  /** Version 4 added wall construction, door and window details, cut-outs and elements. */
+  3: (document) => {
+    for (const floor of Object.values(document.floors as Record<string, Document>)) {
+      for (const wall of Object.values(floor.walls as Record<string, Document>)) Object.assign(wall, { construction: 'solid', frame: null, glass: null, dividesRooms: true });
+      for (const opening of Object.values(floor.openings as Record<string, Document>)) {
+        // The same details that were drawn until now.
+        opening.spec = opening.kind === 'door'
+          ? { type: 'hinged', handle: 'lever', hinges: 3, lock: false }
+          : { frame: 50, across: Math.max(1, Math.ceil((opening.width as number) / 1200)), up: 1, glass: { thickness: 6, tint: '#cfe0e6', transparency: 0.75 }, grille: null, shutter: null };
+      }
+      floor.elements = {};
+    }
+    return document;
+  },
 };
 
 export type ReadResult =

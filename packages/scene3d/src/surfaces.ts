@@ -54,7 +54,7 @@ export function surfaceMesh(floor: Floor, surface: Surface, material: Pick<Mater
 }
 
 function place(surface: Surface, p: Point, raise: number): Vec3 {
-  if (!surface.wall) return lift(p, surface.on === 'floor' ? raise - JOINT_LIFT : surface.level - raise);
+  if (!surface.wall) return lift(p, surface.on === 'floor' ? surface.level + raise - JOINT_LIFT : surface.level - raise);
   const { origin, direction } = surface.wall;
   // The room is on the right of the direction in which positions run.
   return lift({ x: origin.x + direction.x * p.x + direction.y * raise, y: origin.y + direction.y * p.x - direction.x * raise }, p.y);

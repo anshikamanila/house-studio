@@ -9,7 +9,7 @@ import { drawingScale } from '../plan2d/view.ts';
 import { SNAP_DISTANCE, preferences } from '../state/preferences.ts';
 import { Button, Check } from '../ui/controls.tsx';
 
-const NAMES: Record<Category, string> = { walls: 'Walls', doors: 'Doors', windows: 'Windows', rooms: 'Rooms', image: 'Plan image' };
+const NAMES: Record<Category, string> = { walls: 'Walls', doors: 'Doors', windows: 'Windows', cutouts: 'Cut-outs', elements: 'Platforms, columns, beams and stairs', ceilings: 'False ceilings', rooms: 'Rooms', image: 'Plan image' };
 const SNAPS: [SnapKind, string][] = [['vertex', 'Corners'], ['wall', 'Walls'], ['alignment', 'Alignment'], ['angle', '15° angles'], ['grid', 'Grid']];
 
 export function ViewBar({ editor, floor, hasBelow, unit }: { editor: Editor; floor: Floor; hasBelow: boolean; unit: DisplayUnit }) {

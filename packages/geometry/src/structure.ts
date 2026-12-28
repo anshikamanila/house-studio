@@ -34,6 +34,8 @@ export interface DerivedRoom {
   tooNarrow: boolean;
   netArea: number;
   netPerimeter: number;
+  /** Partitions that stand in the room without dividing it. Already subtracted from the net area. */
+  footprints: Point[][];
   /** A point well inside the room. */
   label: Point;
 }
@@ -56,7 +58,12 @@ export function deriveStructure(graph: WallGraph): Structure {
 }
 
 function build(graph: WallGraph): Structure {
-  const hubs = joinWalls(graph);
+  const full = joinWalls(graph);
+  const dividing = Object.entries(graph.walls).filter(([, wall]) => wall.dividesRooms !== false);
+  // Where a low partition meets walls that run past it, they join as if it were not there, and it stops at their faces.
+  const without = dividing.length === Object.keys(graph.walls).length ? full : joinWalls({ vertices: graph.vertices, walls: Object.fromEntries(dividing) });
+  const isHost = (id: string) => without !== full && (without.get(id)?.spokes.length ?? 0) > 1;
+  const hubs = without === full ? full : new Map([...full].map(([id, hub]) => [id, isHost(id) ? { at: hub.at, spokes: [...(without.get(id)?.spokes ?? []), ...hub.spokes.filter((spoke) => spoke.wall.dividesRooms === false)] } : hub]));
   const spokes = new Map<string, { start: Spoke; end: Spoke }>();
   for (const hub of hubs.values()) {
     for (const spoke of hub.spokes) {
@@ -71,9 +78,52 @@ function build(graph: WallGraph): Structure {
   for (const [id, { start, end }] of spokes) {
     const from = hubs.get(start.wall.startId)?.at;
     const to = hubs.get(start.wall.endId)?.at;
-    if (from && to) walls.set(id, buildWall(id, from, to, start, end));
+    if (!from || !to) continue;
+    const wall = buildWall(id, from, to, start, end);
+    walls.set(id, wall);
+    if (without === full) continue;
+    if (start.wall.dividesRooms === false) {
+      const [a, b] = [start.wall.startId, start.wall.endId];
+      wall.outline = outlineOf(start, end, isHost(a) ? cornerBefore(without.get(a), start) : from, isHost(b) ? cornerBefore(without.get(b), end) : to);
+    } else {
+      // Openings keep clear of a partition that meets this wall.
+      wall.usable = usableOf(from, wall.direction, wall.centreLength, sidesAt(full, start), sidesAt(full, end));
+    }
   }
-  return { walls, rooms: buildRooms(hubs, walls) };
+  const tracing = without === full ? full : new Map([...hubs].map(([id, hub]) => [id, { at: hub.at, spokes: hub.spokes.filter((spoke) => spoke.wall.dividesRooms !== false) }]));
+  const rooms = buildRooms(tracing, walls);
+  for (const wall of without === full ? [] : walls.values()) {
+    if (graph.walls[wall.id]?.dividesRooms !== false) continue;
+    const middle = { x: (wall.start.x + wall.end.x) / 2, y: (wall.start.y + wall.end.y) / 2 };
+    const room = rooms.findLast((each) => !each.tooNarrow && insideRings(middle, each.net));
+    if (!room) continue;
+    wall.leftRoom = room;
+    wall.rightRoom = room;
+    room.footprints.push(wall.outline);
+    room.netArea -= signedArea(wall.outline);
+  }
+  for (const room of rooms) if (room.footprints.length > 0) room.label = labelPoint([...room.net, ...room.footprints]);
+  return { walls, rooms };
+}
+
+/** The same spoke in another set of joins. */
+const sidesAt = (hubs: Map<string, Hub>, spoke: Spoke): Spoke =>
+  hubs.get(spoke.atStart ? spoke.wall.startId : spoke.wall.endId)?.spokes.find((each) => each.wall.id === spoke.wall.id && each.atStart === spoke.atStart) ?? spoke;
+
+/** The corner between the two walls that a partition comes out from. On a straight wall it lies on the wall's face. */
+function cornerBefore(hub: Hub | undefined, spoke: Spoke): Point {
+  const before = hub?.spokes.findLast((each) => each.angle < spoke.angle) ?? hub?.spokes.at(-1);
+  return before?.left.point ?? spoke.left.point;
+}
+
+const outlineOf = (start: Spoke, end: Spoke, from: Point, to: Point) => withoutRepeats([
+  from, start.right.shared, start.right.point, end.left.point, end.left.shared,
+  to, end.right.shared, end.right.point, start.left.point, start.left.shared,
+]);
+
+function usableOf(from: Point, direction: Point, length: number, start: Spoke, end: Spoke) {
+  const u = (p: Point) => dot(subtract(p, from), direction);
+  return { from: Math.max(0, u(start.left.point), u(start.right.point)), to: Math.min(length, u(end.right.point), u(end.left.point)) };
 }
 
 function buildWall(id: string, from: Point, to: Point, start: Spoke, end: Spoke): DerivedWall {
@@ -89,19 +139,13 @@ function buildWall(id: string, from: Point, to: Point, start: Spoke, end: Spoke)
     end: to,
     direction,
     thickness: start.wall.thickness,
-    outline: withoutRepeats([
-      from, start.right.shared, start.right.point, end.left.point, end.left.shared,
-      to, end.right.shared, end.right.point, start.left.point, start.left.shared,
-    ]),
+    outline: outlineOf(start, end, from, to),
     centreLength: length,
     leftLength: u(leftFace[1]) - u(leftFace[0]),
     rightLength: u(rightFace[1]) - u(rightFace[0]),
     leftFace,
     rightFace,
-    usable: {
-      from: Math.max(0, u(leftFace[0]), u(rightFace[0])),
-      to: Math.min(length, u(leftFace[1]), u(rightFace[1])),
-    },
+    usable: usableOf(from, direction, length, start, end),
     leftRoom: null,
     rightRoom: null,
   };
@@ -148,6 +192,7 @@ function buildRooms(hubs: Map<string, Hub>, walls: Map<string, DerivedWall>): De
       tooNarrow,
       netArea: tooNarrow ? 0 : netArea,
       netPerimeter: tooNarrow ? 0 : net.reduce((sum, ring) => sum + ringLength(ring), 0),
+      footprints: [],
       label: labelPoint(tooNarrow ? centreRings : net),
     };
     for (const each of all) {

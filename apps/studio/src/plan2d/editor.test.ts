@@ -426,3 +426,47 @@ describe('editing the selection', () => {
     expect(floor()).toBe(before);
   });
 });
+
+describe('Phase 6 tools', () => {
+  const elements = () => Object.values(floor().elements);
+  it('AT-603: a partition stands in the room and leaves it whole', () => {
+    drawR1();
+    editor.setTool('partition');
+    click(2500, 0);
+    click(2500, 4000);
+    expect(areas()).toEqual([17.86]); // 18.24 less 3.8 x 0.1
+    session.store.getState().undo();
+    expect(areas()).toEqual([18.24]);
+  });
+  it('draws a platform as a rectangle, by corners and over a whole room', () => {
+    drawR1();
+    editor.setTool('platform');
+    click(1000, 1000);
+    click(3000, 2500);
+    expect(elements()).toMatchObject([{ kind: 'platform', outline: { kind: 'polygon', points: [{ x: 1000, y: 1000 }, { x: 3000, y: 1000 }, { x: 3000, y: 2500 }, { x: 1000, y: 2500 }] } }]);
+    session.store.getState().undo();
+    editor.setTool('platform');
+    editor.setOptions({ platform: 'corners' });
+    for (const [x, y] of [[1000, 1000], [3000, 1000], [2000, 3000], [1000, 1000]] as const) click(x, y);
+    expect(elements()).toMatchObject([{ outline: { kind: 'polygon', points: { length: 3 } } }]);
+    session.store.getState().undo();
+    editor.setTool('ceiling');
+    click(2500, 1000);
+    expect(elements()).toMatchObject([{ kind: 'ceiling', outline: { kind: 'room' } }]);
+  });
+  it('places a door of the chosen type', () => {
+    drawR1();
+    editor.setTool('door');
+    editor.setOptions({ door: 'pocket' });
+    click(2500, 0);
+    expect(Object.values(floor().openings)).toMatchObject([{ kind: 'door', width: 800, spec: { type: 'pocket' } }]);
+  });
+  it('gives stairs the rise to the floor above', () => {
+    drawR1();
+    expect(session.store.getState().run({ type: 'floor.add', name: 'First floor', elevation: 3000, copy: null })).toBeNull();
+    editor.setFloor(session.store.getState().history.project.floorOrder[0] ?? editor.store.getState().floorId);
+    editor.setTool('stair');
+    click(1000, 2000);
+    expect(elements()).toMatchObject([{ kind: 'stair', rise: 3000, risers: 17 }]); // 3000 / 175 = 17.1
+  });
+});

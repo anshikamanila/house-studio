@@ -188,7 +188,7 @@ test.describe('doors and windows', () => {
     await setField(page, 'Distance from end A (mm)', '99');
     await expect(inspector(page).getByText('A door would not fit in its wall.')).toBeVisible();
     await setField(page, 'Distance from end A (mm)', '100');
-    await inspector(page).getByLabel('Hinges').selectOption('Nearer end B');
+    await inspector(page).getByRole('combobox', { name: 'Hinges' }).selectOption('Nearer end B');
     await inspector(page).getByLabel('Opens towards').selectOption('Right, looking from A to B');
 
     await tool(page, 'Window');

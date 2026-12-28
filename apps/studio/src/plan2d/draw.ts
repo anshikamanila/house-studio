@@ -1,14 +1,18 @@
 import {
-  add, deriveFloor, distance, faceOf, leftOf, midpoint, pixelToPlan, scale, subtract, unit,
+  add, deriveFloor, distance, doorLeaves, faceOf, insidePoint, leftOf, midpoint, pixelToPlan, scale, subtract, unit,
   type DerivedFloor, type DerivedOpening, type Point,
 } from '@house/geometry';
-import { boundsOfItems, exists, outlineOf, type Selection } from '@house/interaction';
-import { activeRooms, areaText, lengthText, showLength, type DisplayUnit, type Floor, type OpeningId, type Project, type VertexId } from '@house/model';
+import { boundsOfItems, categoryOf, exists, outlineOf, type Selection } from '@house/interaction';
+import {
+  activeRooms, areaText, ceilingOf, clearHeight, footprintOf, fresh, lengthText, showLength, stairHoles, stairOf, stepsOf, undersideOf,
+  type DisplayUnit, type Element, type ElementId, type Floor, type NewElement, type OpeningId, type Project, type VertexId, type WallId,
+} from '@house/model';
 import { surfacesOf } from '@house/finishes';
 import { paintSurface } from '../materials/paint.ts';
 import type { Preferences } from '../state/preferences.ts';
 import { dimensionsOf, spacesBeside } from './dimensions.ts';
-import { handles, type Draft, type EditorState } from './editor.ts';
+import { cornerHandles, floorBelow, handles, type Draft, type EditorState } from './editor.ts';
+import type { ToolOptions } from './newItems.ts';
 import { clearSize } from './targets.ts';
 import { toPlan, toScreen, type Size, type View } from './view.ts';
 
@@ -59,12 +63,20 @@ export function drawPlan(ctx: Context, scene: Scene) {
     ctx.fill('evenodd');
   }
   ctx.globalAlpha = 1;
-  const finishes = scene.finishes ? surfacesOf(floor) : [];
+  const holes = stairHoles(scene.project, floor.id);
+  const finishes = scene.finishes ? surfacesOf(floor, holes) : [];
   if (scene.show.rooms) for (const surface of finishes) if (surface.on === 'floor') paintSurface(ctx, view, scene.project, floor, surface);
   if (scene.below) drawBelow(ctx, view, scene.below, colours);
+  if (scene.show.elements) drawArrivals(ctx, scene);
+  const elements = Object.values(floor.elements).filter((element) => scene.show[categoryOf(floor, { kind: 'element', id: element.id }) === 'ceilings' ? 'ceilings' : 'elements']);
+  for (const element of elements) if (element.kind === 'platform' || element.kind === 'stair') drawElement(ctx, scene, element);
 
+  // A plan is cut at about the height of a person's chest, so lower walls are seen from above.
+  const low = (id: string) => (floor.walls[id as WallId]?.height ?? Infinity) <= PLAN_CUT;
+  const glass = (id: string) => floor.walls[id as WallId]?.construction === 'glass';
+  if (scene.show.walls) for (const wall of derived.walls.values()) if (low(wall.id) || glass(wall.id)) drawLight(ctx, scene, wall.outline, glass(wall.id) ? [wall.start, wall.end] : null);
   ctx.beginPath();
-  for (const wall of derived.walls.values()) trace(ctx, view, wall.outline);
+  for (const wall of derived.walls.values()) if (!low(wall.id) && !glass(wall.id)) trace(ctx, view, wall.outline);
   ctx.fillStyle = colours.wall;
   if (scene.show.walls) ctx.fill();
   ctx.strokeStyle = colours.wall; // covers hairline seams between neighbouring outlines
@@ -86,10 +98,136 @@ export function drawPlan(ctx: Context, scene: Scene) {
   }
 
   for (const opening of derived.openings.values()) {
-    if (scene.show[floor.openings[opening.id as OpeningId]?.kind === 'door' ? 'doors' : 'windows']) drawOpening(ctx, scene, opening);
+    if (scene.show[OPENING_SHOWN[floor.openings[opening.id as OpeningId]?.kind ?? 'window']]) drawOpening(ctx, scene, opening);
   }
+  for (const element of elements) if (element.kind !== 'platform' && element.kind !== 'stair') drawElement(ctx, scene, element);
   if (scene.dimensions) drawDimensions(ctx, scene);
   if (scene.show.rooms) drawRoomLabels(ctx, scene, derived);
+}
+
+const PLAN_CUT = 1200;
+const BEAM_WIDTH = fresh.beam({ x: 0, y: 0 }, { x: 1, y: 0 }).width;
+const OPENING_SHOWN = { door: 'doors', window: 'windows', cutout: 'cutouts' } as const;
+
+/** A wall that is seen from above or through: an outline, with a line for glass. */
+function drawLight(ctx: Context, { view, colours }: Scene, outline: readonly Point[], middle: readonly Point[] | null) {
+  ctx.beginPath();
+  trace(ctx, view, outline);
+  ctx.fillStyle = colours.sheet;
+  ctx.fill();
+  ctx.strokeStyle = colours.wall;
+  ctx.lineWidth = 1.25;
+  ctx.stroke();
+  if (middle) line(ctx, view, middle);
+}
+
+/** Stairs that come up through this floor, seen from above. */
+function drawArrivals(ctx: Context, { project, floor, view, colours }: Scene) {
+  const below = floorBelow(project, floor.id);
+  if (!below) return;
+  const gap = floor.elevation - below.elevation;
+  for (const element of Object.values(below.elements)) {
+    if (element.kind !== 'stair' || Math.abs(element.rise - gap) > 1) continue;
+    const { treads, outline } = stairOf(element);
+    ctx.beginPath();
+    trace(ctx, view, outline);
+    ctx.fillStyle = colours.sheet;
+    ctx.fill();
+    ctx.strokeStyle = colours.soft;
+    ctx.lineWidth = 0.75;
+    ctx.beginPath();
+    for (const tread of treads) trace(ctx, view, tread.ring);
+    ctx.stroke();
+    ctx.strokeStyle = colours.wall;
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    trace(ctx, view, outline);
+    ctx.stroke();
+  }
+}
+
+/** An element as an architect draws it: solid if it is cut or seen from above, dashed if it is overhead. */
+function drawElement(ctx: Context, scene: Scene, shape: Element | NewElement, colour?: string) {
+  const { floor, view, colours, project } = scene;
+  const element: Element = 'id' in shape ? shape : { ...shape, id: 'element_new', name: '', locked: false };
+  const outline = footprintOf(floor, element);
+  if (outline.length < 3) return;
+  const drawn = colour ?? colours.wall;
+  const length = (mm: number) => lengthText(mm, project.settings.displayUnit);
+  const label = (content: string, at: Point) => { text(ctx, content, toScreen(view, at), { colour: colour ?? colours.soft, halo: colours.sheet }); };
+  const middle = () => insidePoint(outline);
+  ctx.strokeStyle = drawn;
+  ctx.lineWidth = 1.25;
+  ctx.beginPath();
+  trace(ctx, view, outline);
+  switch (element.kind) {
+    case 'platform': {
+      ctx.save();
+      ctx.globalAlpha = 0.35;
+      ctx.fillStyle = element.height > 0 ? colours.sheet : colours.below;
+      if (!element.finish) ctx.fill();
+      ctx.restore();
+      ctx.stroke();
+      for (const step of stepsOf(element)) {
+        ctx.beginPath();
+        trace(ctx, view, step.ring);
+        ctx.stroke();
+      }
+      // The label of a room that is covered as a whole stands in the middle, so this goes below it.
+      const at = middle();
+      label(`${element.height > 0 ? '+' : '−'}${length(Math.abs(element.height))}`, element.outline.kind === 'room' ? { x: at.x, y: at.y - 44 / view.scale } : at);
+      return;
+    }
+    case 'ceiling':
+      ctx.setLineDash([8, 5]);
+      ctx.strokeStyle = colour ?? colours.soft;
+      ctx.stroke();
+      ctx.setLineDash([]);
+      if (element.outline.kind === 'polygon') label(`Ceiling ${length(undersideOf(floor, element))}`, middle());
+      return;
+    case 'beam':
+      ctx.setLineDash([8, 5]);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      return;
+    case 'column':
+      ctx.fillStyle = element.base < PLAN_CUT ? drawn : colours.sheet;
+      ctx.fill();
+      ctx.stroke();
+      return;
+    case 'stair': {
+      const { treads, line: way, riser } = stairOf(element);
+      ctx.fillStyle = colours.sheet;
+      ctx.fill();
+      ctx.lineWidth = 0.75;
+      ctx.beginPath();
+      for (const tread of treads) trace(ctx, view, tread.ring);
+      ctx.stroke();
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      trace(ctx, view, outline);
+      ctx.stroke();
+      // An arrow shows the way up.
+      ctx.lineWidth = 1.25;
+      line(ctx, view, way);
+      const [before, end] = [way.at(-2), way.at(-1)];
+      const [start] = way;
+      if (!before || !end || !start) return;
+      const back = scale(unit(subtract(before, end)), 9 / view.scale);
+      const side = scale(leftOf(back), 0.6);
+      line(ctx, view, [add(end, add(back, side)), end, add(end, subtract(back, side))]);
+      const ahead = unit(subtract(way[1] ?? end, start));
+      const words = `Up ${element.risers} × ${length(riser)}`;
+      ctx.font = `500 12px ${FONT}`;
+      const wide = ctx.measureText(words).width + 8;
+      if (distance(start, end) * view.scale < wide + 30) return;
+      const place = add(start, scale(ahead, ((Math.abs(ahead.x) * wide + Math.abs(ahead.y) * 18) / 2 + 4) / view.scale));
+      const on = toScreen(view, place);
+      ctx.fillStyle = colours.sheet;
+      ctx.fillRect(on.x - wide / 2, on.y - 9, wide, 18);
+      label(words, place);
+    }
+  }
 }
 
 /** A faint, dashed outline that cannot be mistaken for walls on this floor. */
@@ -175,21 +313,65 @@ function drawOpening(ctx: Context, { floor, view, colours }: Scene, opening: Der
     line(ctx, view, [midpoint(leftNear, rightNear), midpoint(leftFar, rightFar)]);
     return;
   }
+  const { wall } = opening;
+  const left = leftOf(wall.direction);
+  const at = ({ x, y }: Point) => add(add(wall.start, scale(wall.direction, stored.offset + x)), scale(left, y));
+  const half = wall.thickness / 2;
+  if (stored.kind === 'cutout') {
+    const { niche, glass } = stored.spec;
+    if (niche) {
+      // The wall goes on behind a niche.
+      const [front, back] = niche.side === 'left' ? [half, half - niche.depth] : [-half, niche.depth - half];
+      ctx.fillStyle = colours.wall;
+      ctx.fill();
+      ctx.beginPath();
+      trace(ctx, view, [at({ x: 0, y: front }), at({ x: stored.width, y: front }), at({ x: stored.width, y: back }), at({ x: 0, y: back })]);
+      ctx.fillStyle = colours.sheet;
+      ctx.fill();
+      ctx.stroke();
+      return;
+    }
+    // Dashed where the opening is wholly above the height at which the plan is cut.
+    if (stored.sill >= PLAN_CUT) ctx.setLineDash([5, 4]);
+    line(ctx, view, [leftNear, leftFar]);
+    line(ctx, view, [rightNear, rightFar]);
+    ctx.setLineDash([]);
+    line(ctx, view, [leftNear, rightNear]);
+    line(ctx, view, [leftFar, rightFar]);
+    if (glass) line(ctx, view, [midpoint(leftNear, rightNear), midpoint(leftFar, rightFar)]);
+    return;
+  }
   line(ctx, view, [leftNear, rightNear]);
   line(ctx, view, [leftFar, rightFar]);
-  // The leaf stands open at a right angle, and an arc shows its path to the other side.
-  const [near, far] = stored.swingSide === 'left' ? [leftNear, leftFar] : [rightNear, rightFar];
-  const [hinge, latch] = stored.hinge === 'start' ? [near, far] : [far, near];
-  const out = scale(leftOf(opening.wall.direction), stored.swingSide === 'left' ? 1 : -1);
-  const closed = unit(subtract(latch, hinge));
-  const arc = Array.from({ length: 17 }, (_, index) => {
-    const angle = (index / 16) * (Math.PI / 2);
-    return add(hinge, add(scale(out, Math.cos(angle) * opening.width), scale(closed, Math.sin(angle) * opening.width)));
-  });
-  ctx.lineWidth = 1.75;
-  line(ctx, view, [hinge, arc[0] ?? hinge]);
-  ctx.lineWidth = 0.75;
-  line(ctx, view, arc);
+  const { width, height, hinge, swingSide: side, spec } = stored;
+  // Every leaf stands fully open, as in 3D, and a thin line shows the path of one that turns.
+  for (const leaf of doorLeaves({ type: spec.type, width, height, hinge, side, thickness: wall.thickness }, 1)) {
+    ctx.beginPath();
+    trace(ctx, view, leaf.corners.map(at));
+    ctx.fillStyle = colours.sheet;
+    ctx.lineWidth = 1;
+    if (spec.type === 'pocket') {
+      ctx.save();
+      ctx.strokeStyle = colours.sheet; // inside the wall
+      ctx.setLineDash([4, 3]);
+      ctx.stroke();
+      ctx.restore();
+      line(ctx, view, [at({ x: 0, y: 0 }), at({ x: width, y: 0 })]);
+      continue;
+    }
+    ctx.fill();
+    ctx.stroke();
+    if (spec.type === 'french') line(ctx, view, [leaf.from, leaf.to].map(at));
+    if (spec.type === 'sliding') {
+      ctx.save();
+      ctx.setLineDash([4, 3]);
+      const across = side === 'left' ? half + 30 : -half - 30;
+      line(ctx, view, [at({ x: 0, y: across }), at({ x: width, y: across })]);
+      ctx.restore();
+    }
+    ctx.lineWidth = 0.75;
+    if (leaf.swing.length > 0) line(ctx, view, leaf.swing.map(at));
+  }
 }
 
 function text(ctx: Context, content: string, at: Point, options: { colour: string; halo: string; size?: number; weight?: number; angle?: number }) {
@@ -214,7 +396,8 @@ function drawDimensions(ctx: Context, { project, floor, view, colours }: Scene) 
   }
 }
 
-function drawRoomLabels(ctx: Context, { project, floor, view, colours }: Scene, derived: DerivedFloor) {
+function drawRoomLabels(ctx: Context, scene: Scene, derived: DerivedFloor) {
+  const { project, floor, view, colours } = scene;
   for (const [id, room] of activeRooms(floor)) {
     const at = toScreen(view, room.label);
     const box = room.net[0] ?? [];
@@ -226,11 +409,15 @@ function drawRoomLabels(ctx: Context, { project, floor, view, colours }: Scene, 
     while (shown.length > 1 && ctx.measureText(shown === name ? shown : `${shown}…`).width > width - 12) shown = shown.slice(0, -1);
     text(ctx, shown === name ? name : `${shown.trimEnd()}…`, { x: at.x, y: at.y - 9 }, { colour: colours.ink, halo: colours.sheet, size: 14, weight: 600 });
     text(ctx, areaText(room.netArea, project.settings.displayUnit), { x: at.x, y: at.y + 9 }, { colour: colours.soft, halo: colours.sheet, size: 13 });
+    const clear = clearHeight(floor, id);
+    if (clear < ceilingOf(floor, id) && scene.show.ceilings) text(ctx, `Ceiling ${lengthText(clear, project.settings.displayUnit)}`, { x: at.x, y: at.y + 26 }, { colour: colours.soft, halo: colours.sheet });
   }
   for (const room of derived.rooms) {
     if (room.tooNarrow) text(ctx, 'Walls overlap', toScreen(view, room.label), { colour: colours.danger, halo: colours.sheet });
   }
 }
+
+const SNAPPING: readonly EditorState['tool'][] = ['wall', 'room', 'partition', 'platform', 'ceiling', 'column', 'beam', 'stair', 'measure'];
 
 /** Draws what belongs to the current interaction: selection, guides, and the shape being drawn. */
 export function drawOverlay(ctx: Context, scene: Scene, state: EditorState) {
@@ -268,7 +455,7 @@ export function drawOverlay(ctx: Context, scene: Scene, state: EditorState) {
   if (state.box) drawBox(ctx, scene, state.box);
 
   const { snapped, draft } = state;
-  if (snapped && (state.dragging || state.tool === 'wall' || state.tool === 'room' || state.tool === 'measure')) {
+  if (snapped && (state.dragging || SNAPPING.includes(state.tool))) {
     ctx.strokeStyle = colours.accent;
     ctx.lineWidth = 1;
     ctx.setLineDash([4, 4]);
@@ -276,11 +463,12 @@ export function drawOverlay(ctx: Context, scene: Scene, state: EditorState) {
     ctx.setLineDash([]);
     marker(ctx, toScreen(view, snapped.point), snapped.kind === 'vertex' ? 6 : 4, colours.accent, colours.sheet);
   }
-  if (draft) drawDraft(ctx, scene, derived, draft, unitName);
+  if (draft) drawDraft(ctx, scene, derived, draft, unitName, state.options);
 }
 
 /** The shared outline of a room or several items, with handles to move and turn them. */
 function drawHandles(ctx: Context, { floor, view, colours }: Scene, { selected }: EditorState) {
+  for (const { at } of cornerHandles(floor, selected, view)) marker(ctx, at, 6, colours.accent, colours.sheet);
   const at = handles(floor, selected, view);
   const box = at && boundsOfItems(floor, selected);
   if (!box) return;
@@ -337,6 +525,7 @@ function outlineEntity(ctx: Context, { floor, view }: Scene, derived: DerivedFlo
   ctx.beginPath();
   if (opening) trace(ctx, view, [opening.leftNear, opening.leftFar, opening.rightFar, opening.rightNear]);
   else if (wall) trace(ctx, view, wall.outline);
+  else if (id in floor.elements) trace(ctx, view, outlineOf(floor, { kind: 'element', id: id as ElementId }));
   else if (vertex) {
     const p = toScreen(view, vertex);
     ctx.arc(p.x, p.y, 7, 0, Math.PI * 2);
@@ -367,6 +556,12 @@ function drawSelection(ctx: Context, scene: Scene, derived: DerivedFloor, select
     return;
   }
   outlineEntity(ctx, scene, derived, selection.id, colours.accent);
+  const element = selection.kind === 'element' ? floor.elements[selection.id] : undefined;
+  if (element?.kind === 'beam') sideLength(ctx, scene, element.from, element.to);
+  else if (element && 'outline' in element && element.outline.kind === 'polygon') {
+    const { points } = element.outline;
+    points.forEach((point, index) => { sideLength(ctx, scene, point, points[(index + 1) % points.length] ?? point); });
+  }
   const wall = selection.kind === 'wall' ? derived.walls.get(selection.id) : selection.kind === 'opening' ? derived.openings.get(selection.id)?.wall : undefined;
   if (!wall) return;
   // The inspector refers to wall ends by these letters.
@@ -377,7 +572,15 @@ function drawSelection(ctx: Context, scene: Scene, derived: DerivedFloor, select
   }
 }
 
-function drawDraft(ctx: Context, scene: Scene, derived: DerivedFloor, draft: Draft, unitName: DisplayUnit) {
+/** The length of one side, beside it. Outlines run anticlockwise, so their inside is on the left. */
+function sideLength(ctx: Context, { view, colours, project }: Scene, a: Point, b: Point) {
+  if (distance(a, b) * view.scale < 45) return;
+  const at = toScreen(view, midpoint(a, b));
+  const out = leftOf(unit(subtract(a, b)));
+  text(ctx, showLength(distance(a, b), project.settings.displayUnit), { x: at.x + out.x * 14, y: at.y - out.y * 14 }, { colour: colours.accent, halo: colours.sheet, weight: 600 });
+}
+
+function drawDraft(ctx: Context, scene: Scene, derived: DerivedFloor, draft: Draft, unitName: DisplayUnit, { partition }: ToolOptions) {
   const { view, colours, floor, project } = scene;
   ctx.strokeStyle = colours.accent;
   ctx.lineWidth = 2;
@@ -392,6 +595,12 @@ function drawDraft(ctx: Context, scene: Scene, derived: DerivedFloor, draft: Dra
     ctx.fillStyle = colours.sheet;
     ctx.fill();
     ctx.stroke();
+    return;
+  }
+  if (draft.kind === 'element') {
+    ctx.globalAlpha = 0.7;
+    drawElement(ctx, scene, draft.element, colours.accent);
+    ctx.globalAlpha = 1;
     return;
   }
   if (draft.kind === 'calibrate') {
@@ -414,16 +623,29 @@ function drawDraft(ctx: Context, scene: Scene, derived: DerivedFloor, draft: Dra
     text(ctx, lengthText(distance(from, to), unitName), { x: middle.x, y: middle.y - 16 }, { colour: colours.ink, halo: colours.sheet, size: 14, weight: 700 });
     return;
   }
-  const { defaultWallThickness: thickness } = project.settings;
+  if (draft.kind === 'corners') {
+    line(ctx, view, [...draft.points, to]);
+    draft.points.forEach((point, index) => { marker(ctx, toScreen(view, point), index === 0 && draft.points.length > 2 ? 7 : 4, colours.accent, colours.sheet); });
+    sideLength(ctx, scene, to, from);
+    return;
+  }
   if (distance(from, to) < 1) return;
-  if (draft.kind === 'wall') {
+  if (draft.kind === 'area') {
+    ctx.beginPath();
+    trace(ctx, view, [from, { x: to.x, y: from.y }, to, { x: from.x, y: to.y }]);
+    ctx.stroke();
+    text(ctx, `${showLength(Math.abs(to.x - from.x), unitName)} × ${showLength(Math.abs(to.y - from.y), unitName)}`, toScreen(view, midpoint(from, to)), { colour: colours.ink, halo: colours.sheet, size: 13, weight: 600 });
+    return;
+  }
+  const thickness = draft.kind === 'partition' ? partition.thickness : draft.kind === 'beam' ? BEAM_WIDTH : project.settings.defaultWallThickness;
+  if (draft.kind !== 'room') {
     const direction = unit(subtract(to, from));
     const side = scale(leftOf(direction), thickness / 2);
     ctx.beginPath();
     trace(ctx, view, [add(from, side), add(to, side), subtract(to, side), subtract(from, side)]);
     ctx.stroke();
     const middle = toScreen(view, midpoint(from, to));
-    text(ctx, `CL ${showLength(distance(from, to), unitName)}`, { x: middle.x, y: middle.y - 20 }, { colour: colours.ink, halo: colours.sheet, size: 13, weight: 600 });
+    text(ctx, `${draft.kind === 'beam' ? '' : 'CL '}${showLength(distance(from, to), unitName)}`, { x: middle.x, y: middle.y - 20 }, { colour: colours.ink, halo: colours.sheet, size: 13, weight: 600 });
     return;
   }
   const [x0, x1] = [Math.min(from.x, to.x), Math.max(from.x, to.x)];

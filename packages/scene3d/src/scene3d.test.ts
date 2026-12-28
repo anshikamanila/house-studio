@@ -36,6 +36,7 @@ const rectangle = ([x0, y0]: [number, number], [x1, y1]: [number, number]): Comm
   const corners: Point[] = [{ x: x0, y: y0 }, { x: x1, y: y0 }, { x: x1, y: y1 }, { x: x0, y: y1 }];
   return { type: 'walls.add', floorId: FLOOR, thickness: 200, height: 2700, segments: corners.map((from, i) => ({ from, to: corners[(i + 1) % 4] ?? from })) };
 };
+const stroll = (from: Point, to: Point) => walk(project, { floorId: FLOOR, at: from }, to).at;
 const volume = (cut?: number) => walls().reduce((sum, wall) => sum + measureSolid(wallSolid(floor(), wall, cut)).volume, 0) / 1e9;
 const door = (wallId: WallId, offset: number): Command => ({ type: 'opening.add', floorId: FLOOR, wallId, kind: 'door', offset, width: 900, height: 2100, sill: 0 });
 
@@ -90,7 +91,7 @@ describe('finishes', () => {
     if (!face) throw new Error('no face');
     act({ type: 'material.set', material });
     act({ type: 'finish.set', floorId: FLOOR, surfaces: [{ on: 'wall', ...face }], finish: plainFinish(material.id) });
-    const [surface] = surfacesOf(floor());
+    const [surface] = surfacesOf(floor(), []);
     if (!surface) throw new Error('no surface');
     const { main } = surfaceMesh(floor(), surface, material);
     const us = main.uvs.filter((_, index) => index % 2 === 0);
@@ -108,7 +109,7 @@ describe('finishes', () => {
     if (!roomId) throw new Error('no room');
     act({ type: 'material.set', material });
     act({ type: 'finish.set', floorId: FLOOR, surfaces: [{ on: 'floor', roomId }], finish: newTiling(material.id, 'floor') });
-    const [surface] = surfacesOf(floor());
+    const [surface] = surfacesOf(floor(), []);
     const mesh = surface && surfaceMesh(floor(), surface, material);
     expect(mesh?.main.normals.filter((_, index) => index % 3 === 1).every((value) => value > 0.999)).toBe(true);
     const level = (positions: number[] | undefined) => positions?.[1] ?? NaN;
@@ -129,11 +130,11 @@ describe('doors and walking', () => {
   });
   it('AT-406: a wall stops a person and a doorway lets them through', () => {
     // The person is 220 around, and the inside face is at y = 100.
-    expect(walk(floor(), { x: 2500, y: 2000 }, { x: 2500, y: -2000 }).y).toBeCloseTo(320, 0);
+    expect(stroll({ x: 2500, y: 2000 }, { x: 2500, y: -2000 }).y).toBeCloseTo(320, 0);
     act(door(wallAt(2500, 0), 2050));
-    expect(walk(floor(), { x: 2500, y: 2000 }, { x: 2500, y: -2000 }).y).toBeCloseTo(-2000, 0);
+    expect(stroll({ x: 2500, y: 2000 }, { x: 2500, y: -2000 }).y).toBeCloseTo(-2000, 0);
     // Sliding along a wall keeps the movement beside it.
-    const slid = walk(floor(), { x: 1000, y: 400 }, { x: 2000, y: 0 });
+    const slid = stroll({ x: 1000, y: 400 }, { x: 2000, y: 0 });
     expect(slid.x).toBeCloseTo(2000, 0);
     expect(slid.y).toBeCloseTo(320, 0);
   });

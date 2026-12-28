@@ -1,8 +1,11 @@
 import {
-  boundsOf, deriveFloor, faceOf, layTiles, onFace, panels, signedArea, triangulate, wallRun,
+  EPS_LENGTH, beamRing, boundsOf, cellsArea, columnRing, cutAway, deriveFloor, faceOf, insidePoint, layTiles, onFace, panels, shapeRing, triangulate, wallRun,
   type DerivedRoom, type DerivedWall, type Face, type Hole, type Point, type TileLayout, type WallRun, type WallSide,
 } from '@house/geometry';
-import { activeRooms, type FaceRef, type Finish, type Floor, type RoomId, type SurfaceRef, type Tiling, type WallId } from '@house/model';
+import {
+  activeRooms, baseOf, beamTop, ceilingOf, clearHeight, columnTop, elementsOf, roomAt, stairOf, stepsOf, undersideOf,
+  type ElementId, type FaceRef, type Finish, type Floor, type Opening, type RoomId, type SurfaceRef, type Tiling, type WallId,
+} from '@house/model';
 
 /** A flat area with one finish. Several faces in one line with the same finish form one surface, so tiles run on across them. */
 export interface Surface {
@@ -20,9 +23,6 @@ export interface Surface {
   roomId: RoomId | null;
 }
 
-/** The ceiling height that applies to a room. */
-export const ceilingOf = (floor: Floor, id: RoomId) => floor.rooms[id]?.ceilingHeight ?? floor.ceilingHeight;
-
 export function roomOnSide(floor: Floor, wall: DerivedWall, side: WallSide): RoomId | null {
   const room = side === 'left' ? wall.leftRoom : wall.rightRoom;
   return room ? roomIdOf(floor, room) : null;
@@ -34,11 +34,16 @@ function roomIdOf(floor: Floor, room: DerivedRoom): RoomId | null {
   return known.get(room) ?? null;
 }
 
-/** How high a face can be seen: up to the ceiling inside a room, or the whole wall. */
+/** How high a face can be seen: up to the lowest ceiling inside a room, or the whole wall. */
 export function faceHeight(floor: Floor, wall: DerivedWall, side: WallSide): number {
   const height = floor.walls[wall.id as WallId]?.height ?? 0;
   const room = roomOnSide(floor, wall, side);
-  return room ? Math.min(height, ceilingOf(floor, room)) : height;
+  return room ? Math.min(height, clearHeight(floor, room)) : height;
+}
+/** Where a face can be seen from: the floor, or a platform that covers the whole room. */
+export function faceBase(floor: Floor, wall: DerivedWall, side: WallSide): number {
+  const room = roomOnSide(floor, wall, side);
+  return room ? Math.max(0, baseOf(floor, room)) : 0;
 }
 
 const openingsByWall = new WeakMap<Floor['openings'], Map<string, Floor['openings'][keyof Floor['openings']][]>>();
@@ -51,35 +56,127 @@ export function openingsOn(floor: Floor, wallId: string) {
   }
   return known.get(wallId) ?? [];
 }
+/** The outline of an opening on its wall: distance from the wall's start, and height. */
+export function openingRing(opening: Opening): Point[] {
+  return shapeRing(opening.kind === 'cutout' ? opening.spec.shape : { type: 'rectangle' }, opening.width, opening.height).map((p) => ({ x: p.x + opening.offset, y: p.y + opening.sill }));
+}
+/** The holes that can be seen in a face. A niche is only seen from its own side. */
 export const holesOn = (floor: Floor, face: Face): Hole[] =>
-  openingsOn(floor, face.wall.id).map(({ offset, width, sill, height }) => ({ u: onFace(face, offset, width), width, bottom: sill, top: sill + height }));
+  openingsOn(floor, face.wall.id).flatMap((opening) => {
+    const { offset, width, sill, height } = opening;
+    if (opening.kind === 'cutout' && opening.spec.niche && opening.spec.niche.side !== face.side) return [];
+    const hole = { u: onFace(face, offset, width), width, bottom: sill, top: sill + height };
+    if (opening.kind !== 'cutout' || opening.spec.shape.type === 'rectangle') return [hole];
+    return [{ ...hole, ring: openingRing(opening).map((p) => ({ x: onFace(face, p.x, 0), y: p.y })) }];
+  });
 
-const areaOf = (cells: readonly Point[][]) => cells.reduce((sum, cell) => sum + signedArea(cell), 0);
-
-const known = new WeakMap<Floor, Surface[]>();
+const known = new WeakMap<Floor, { holes: readonly Point[][]; surfaces: Surface[] }>();
 const roomCells = new WeakMap<DerivedRoom, Point[][]>();
 export function cellsOf(room: DerivedRoom): Point[][] {
   let cells = roomCells.get(room);
-  if (!cells) roomCells.set(room, (cells = triangulate(room.net)));
+  if (!cells) {
+    cells = triangulate(room.net);
+    // Low partitions stand on the floor.
+    for (const footprint of room.footprints) for (const part of triangulate([footprint])) cells = cutAway(cells, part);
+    roomCells.set(room, cells);
+  }
   return cells;
 }
 
-/** Every finished surface of a floor. Every view and every quantity reads this list. */
-export function surfacesOf(floor: Floor): Surface[] {
-  let result = known.get(floor);
-  if (result) return result;
-  result = [];
+export interface Areas {
+  /** What is left of each room's floor, at the floor level. */
+  floors: Map<RoomId, Point[][]>;
+  /** What is left of each room's own ceiling. */
+  ceilings: Map<RoomId, Point[][]>;
+  /** The flat parts of platforms and false ceilings, the main one first and then any steps. */
+  elements: Map<ElementId, { roomId: RoomId | null; parts: { level: number; cells: Point[][] }[] }>;
+}
+const areas = new WeakMap<Floor, { holes: readonly Point[][]; value: Areas }>();
+
+/** Divides floors and ceilings between rooms, platforms and false ceilings, without what stands on or passes through them. */
+export function areasOf(floor: Floor, holes: readonly Point[][]): Areas {
+  const known = areas.get(floor);
+  if (known?.holes === holes) return known.value;
+  const elements = Object.values(floor.elements);
+  const stairs = elementsOf(floor, 'stair').map((stair) => ({ stair, parts: stairOf(stair).parts }));
+  const columns = elementsOf(floor, 'column').map((column) => ({ base: column.base, top: columnTop(floor, column), ring: columnRing(column) }));
+  const beams = elementsOf(floor, 'beam').map((beam) => ({ base: beamTop(floor, beam) - beam.depth, top: beamTop(floor, beam), ring: beamRing(beam) }));
+  const without = (cells: Point[][], shapes: readonly (readonly Point[])[]) => shapes.reduce<Point[][]>((left, shape) => cutAway(left, shape), cells);
+  const upwards = (cells: Point[][], level: number) => without(cells, [
+    ...holes, ...columns.filter(({ base, top }) => base <= level + EPS_LENGTH && top > level).map(({ ring }) => ring),
+    ...(level === 0 ? stairs.filter(({ stair }) => stair.style === 'solid').flatMap(({ parts }) => parts) : []),
+  ]);
+  const downwards = (cells: Point[][], level: number) => without(cells, [
+    ...stairs.filter(({ stair }) => stair.rise >= level - EPS_LENGTH).flatMap(({ parts }) => parts),
+    ...[...columns, ...beams].filter(({ base, top }) => base < level && top >= level - EPS_LENGTH).map(({ ring }) => ring),
+  ]);
+  const value: Areas = { floors: new Map(), ceilings: new Map(), elements: new Map() };
+  const covered: Record<'platform' | 'ceiling', Point[][]> = { platform: [], ceiling: [] };
+  for (const element of elements) {
+    if (element.kind !== 'platform' && element.kind !== 'ceiling') continue;
+    const own = element.outline.kind === 'room' ? activeRooms(floor).get(element.outline.roomId) : undefined;
+    const drawn = element.outline.kind === 'polygon' ? element.outline.points : null;
+    if (!own && !drawn) continue;
+    const roomId = element.outline.kind === 'room' ? element.outline.roomId : roomAt(floor, insidePoint(element.outline.points));
+    const cells = own ? cellsOf(own) : triangulate([drawn ?? []]);
+    covered[element.kind].push(...cells);
+    if (element.kind === 'ceiling') {
+      const level = undersideOf(floor, element);
+      value.elements.set(element.id, { roomId, parts: [{ level, cells: downwards(cells, level) }] });
+      continue;
+    }
+    const steps = stepsOf(element);
+    if (element.height > 0) covered.platform.push(...steps.map((step) => step.ring));
+    value.elements.set(element.id, {
+      roomId,
+      parts: [
+        { level: element.height, cells: upwards(element.height < 0 ? without(cells, steps.map((step) => step.ring)) : cells, element.height) },
+        ...steps.map((step) => ({ level: step.level, cells: [step.ring] })),
+      ],
+    });
+  }
   for (const [id, room] of activeRooms(floor)) {
+    const level = ceilingOf(floor, id);
+    value.floors.set(id, upwards(without(cellsOf(room), covered.platform), 0));
+    const partitions = room.footprints.length > 0 ? triangulate(room.net) : cellsOf(room);
+    value.ceilings.set(id, downwards(without(partitions, covered.ceiling), level));
+  }
+  areas.set(floor, { holes, value });
+  return value;
+}
+
+/**
+ * Every finished surface of a floor. Every view and every quantity reads this list.
+ * `holes` are the ones that stairs from the floor below make: see `stairHoles`.
+ */
+export function surfacesOf(floor: Floor, holes: readonly Point[][]): Surface[] {
+  const before = known.get(floor);
+  if (before?.holes === holes) return before.surfaces;
+  const result: Surface[] = [];
+  const { floors, ceilings, elements } = areasOf(floor, holes);
+  for (const id of activeRooms(floor).keys()) {
     const record = floor.rooms[id];
     if (!record) continue;
     for (const [on, finish] of [['floor', record.floorFinish], ['ceiling', record.ceilingFinish]] as const) {
       if (!finish) continue;
-      const cells = cellsOf(room);
-      result.push({ key: `${on} ${id}`, on, refs: [{ on, roomId: id }], finish, cells, area: areaOf(cells), wall: null, level: on === 'floor' ? 0 : ceilingOf(floor, id), roomId: id });
+      const cells = (on === 'floor' ? floors : ceilings).get(id) ?? [];
+      if (cells.length === 0) continue; // all of it is under a platform or above a false ceiling
+      result.push({ key: `${on} ${id}`, on, refs: [{ on, roomId: id }], finish, cells, area: cellsArea(cells), wall: null, level: on === 'floor' ? 0 : ceilingOf(floor, id), roomId: id });
     }
   }
+  for (const [elementId, { roomId, parts }] of elements) {
+    const element = floor.elements[elementId];
+    if (!element || !('outline' in element)) continue;
+    const room = roomId && floor.rooms[roomId];
+    const on = element.kind === 'platform' ? 'floor' : 'ceiling';
+    const finish = element.finish ?? (room ? (on === 'floor' ? room.floorFinish : room.ceilingFinish) : null);
+    if (!finish) continue;
+    parts.forEach(({ level, cells }, index) => {
+      if (cells.length > 0) result.push({ key: `${on} ${elementId} ${index}`, on, refs: [{ on: 'element', elementId }], finish, cells, area: cellsArea(cells), wall: null, level, roomId });
+    });
+  }
   result.push(...wallSurfaces(floor));
-  known.set(floor, result);
+  known.set(floor, { holes, surfaces: result });
   return result;
 }
 
@@ -95,12 +192,14 @@ function stripsOf(floor: Floor, face: Face): Strip[] {
   const main = (from: number, to: number) => {
     if (stored.finish && to - from > 1e-6) strips.push({ ref: { on: 'wall', wallId, side: face.side }, finish: stored.finish, bottom: from, top: to, like: `main ${JSON.stringify(stored.finish)}` });
   };
-  let at = 0;
+  const base = faceBase(floor, face.wall, face.side);
+  let at = base;
   for (const band of [...stored.bands].sort((a, b) => a.bottom - b.bottom)) {
     if (band.bottom >= top) break;
+    if (band.bottom + band.height <= base) continue;
     main(at, band.bottom);
     const end = Math.min(top, band.bottom + band.height);
-    strips.push({ ref: { on: 'band', wallId, side: face.side, bandId: band.id }, finish: band.finish, bottom: band.bottom, top: end, like: `${band.bottom} ${band.height} ${JSON.stringify(band.finish)}` });
+    strips.push({ ref: { on: 'band', wallId, side: face.side, bandId: band.id }, finish: band.finish, bottom: Math.max(base, band.bottom), top: end, like: `${band.bottom} ${band.height} ${JSON.stringify(band.finish)}` });
     at = end;
   }
   main(at, top);
@@ -137,7 +236,7 @@ function wallSurfaces(floor: Floor): Surface[] {
             surfaces.push(surface);
           }
           surface.cells.push(...cells);
-          surface.area += areaOf(cells);
+          surface.area += cellsArea(cells);
           if (!surface.refs.some((ref) => JSON.stringify(ref) === JSON.stringify(strip.ref))) surface.refs.push(strip.ref);
         }
       }
@@ -147,7 +246,7 @@ function wallSurfaces(floor: Floor): Surface[] {
 }
 
 export const sameRef = (a: SurfaceRef, b: SurfaceRef) => JSON.stringify(Object.entries(a).sort()) === JSON.stringify(Object.entries(b).sort());
-export const surfaceFor = (floor: Floor, ref: SurfaceRef) => surfacesOf(floor).find((surface) => surface.refs.some((each) => sameRef(each, ref)));
+export const surfaceFor = (floor: Floor, ref: SurfaceRef, holes: readonly Point[][]) => surfacesOf(floor, holes).find((surface) => surface.refs.some((each) => sameRef(each, ref)));
 
 const layouts = new WeakMap<Surface, TileLayout>();
 /** The last few layouts by content, so that editing one thing does not lay every other surface again. */

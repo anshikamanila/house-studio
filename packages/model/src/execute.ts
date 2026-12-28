@@ -6,6 +6,7 @@ import { findViolations } from './invariants.ts';
 import { Refusal, firstIssue, type CommandError } from './refusal.ts';
 import { reconcileRooms } from './rooms.ts';
 import { projectSchema, type Floor, type Project, type Wall } from './schema.ts';
+import { buildOf, nameOf } from './topology.ts';
 
 enablePatches();
 
@@ -47,12 +48,20 @@ export function execute(project: Project, command: Command, unique: UniqueSource
   // Room identity is part of the same change, so that one undo restores both.
   const [matched, roomPatches, roomInverse] = produceWithPatches(next, (draft) => {
     for (const after of Object.values(next.floors)) {
-      const before = project.floors[after.id] ?? { ...after, vertices: {}, walls: {}, openings: {}, rooms: {}, groups: {} };
+      const before = project.floors[after.id] ?? { ...after, vertices: {}, walls: {}, openings: {}, rooms: {}, elements: {}, groups: {} };
       if (!wallsDiffer(before, after)) continue;
       const floor = draft.floors[after.id];
-      if (floor) floor.rooms = reconcileRooms(before, after, lineage, unique);
+      if (!floor) continue;
+      floor.rooms = reconcileRooms(before, after, lineage, unique);
+      // What covers a whole room goes with the room.
+      const orphans = Object.values(after.elements).filter((element) => 'outline' in element && element.outline.kind === 'room' && !(element.outline.roomId in floor.rooms));
+      for (const { id } of orphans) Reflect.deleteProperty(floor.elements, id);
+      if (orphans.length > 0) tidyGroups(floor, lineage);
     }
   });
+  // A room that has grown can bring its platform or ceiling up against another one.
+  const late = matched === next ? undefined : findViolations(matched)[0];
+  if (late) return refuse('invariant', late.message, late.entityIds);
   return { ok: true, project: matched, patches: [...patches, ...roomPatches], inverse: [...roomInverse, ...inverse] };
 }
 
@@ -72,14 +81,20 @@ function lockedChange(before: Project, after: Project): { message: string; entit
       const next = now?.openings[opening.id];
       if (!opening.locked || next === opening || next?.locked === false) continue;
       if (next && JSON.stringify({ ...next }) === JSON.stringify({ ...opening })) continue;
-      return { message: `This would change a locked ${opening.kind}. Unlock it first.`, entityIds: [opening.id] };
+      return { message: `This would change a locked ${nameOf(opening)}. Unlock it first.`, entityIds: [opening.id] };
+    }
+    for (const element of Object.values(old.elements)) {
+      const next = now?.elements[element.id];
+      if (!element.locked || next === element || next?.locked === false) continue;
+      if (next && JSON.stringify(next) === JSON.stringify(element)) continue;
+      return { message: `${element.name} is locked. Unlock it first.`, entityIds: [element.id] };
     }
   }
   return null;
 }
 
 function sameWall(before: Floor, a: Wall, after: Floor, b: Wall): boolean {
-  if (a.thickness !== b.thickness || a.height !== b.height || JSON.stringify([a.left, a.right]) !== JSON.stringify([b.left, b.right])) return false;
+  if (a.thickness !== b.thickness || a.height !== b.height || JSON.stringify([a.left, a.right, buildOf(a)]) !== JSON.stringify([b.left, b.right, buildOf(b)])) return false;
   return ([[a.startId, b.startId], [a.endId, b.endId]] as const).every(([from, to]) => {
     const [p, q] = [before.vertices[from], after.vertices[to]];
     return p !== undefined && q !== undefined && p.x === q.x && p.y === q.y;

@@ -13,7 +13,7 @@ import { describePlan, floorBelow, type Editor, type Tool } from './editor.ts';
 const OVER = { number: 'text', move: 'move', turn: 'grab' };
 const heldKeys = (event: React.PointerEvent) => ({ shift: event.shiftKey, alt: event.altKey, mod: event.metaKey || event.ctrlKey });
 const CURSOR: Record<Tool, string> = {
-  select: 'default', wall: 'crosshair', room: 'crosshair', door: 'crosshair', window: 'crosshair', measure: 'crosshair', tiles: 'pointer', paint: 'pointer', calibrate: 'crosshair',
+  select: 'default', wall: 'crosshair', room: 'crosshair', door: 'crosshair', window: 'crosshair', cutout: 'crosshair', partition: 'crosshair', platform: 'crosshair', ceiling: 'crosshair', column: 'crosshair', beam: 'crosshair', stair: 'crosshair', measure: 'crosshair', tiles: 'pointer', paint: 'pointer', calibrate: 'crosshair',
 };
 
 /** Shows the plan and passes raw input to the editor. Konva only draws; it receives no events. */

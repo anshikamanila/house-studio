@@ -1,5 +1,5 @@
 import type { Floor } from '@house/model';
-import { isLocked, lockable, unitCount, wallsIn, type Alignment } from './edits.ts';
+import { isLocked, lockable, turnable, unitCount, wallsIn, type Alignment } from './edits.ts';
 import { groupOf, type Selection } from './selection.ts';
 
 export type ActionId =
@@ -26,7 +26,8 @@ export interface Action {
 
 const some = ({ selected }: ActionContext) => selected.length > 0;
 const single = (kind: Selection['kind']) => ({ selected }: ActionContext) => selected.length === 1 && selected[0]?.kind === kind;
-const solid = ({ selected }: ActionContext) => selected.some((item) => item.kind === 'wall' || item.kind === 'opening' || item.kind === 'room');
+const solid = ({ selected }: ActionContext) => selected.some((item) => item.kind === 'wall' || item.kind === 'opening' || item.kind === 'element' || item.kind === 'room');
+const turns = ({ floor, selected }: ActionContext) => wallsIn(floor, selected).length + turnable(floor, selected).length > 0;
 const door = (context: ActionContext) => {
   const [item] = context.selected;
   return context.selected.length === 1 && item?.kind === 'opening' && context.floor.openings[item.id]?.kind === 'door';
@@ -46,8 +47,8 @@ export const ACTIONS: readonly Action[] = [
   { id: 'cut', name: 'Cut', shortcut: 'Mod+X', section: 'main', applies: solid },
   { id: 'copy', name: 'Copy', shortcut: 'Mod+C', section: 'main', applies: solid },
   { id: 'paste', name: 'Paste', shortcut: 'Mod+V', section: 'main', applies: ({ canPaste }) => canPaste },
-  { id: 'turnLeft', name: 'Turn 90° left', shortcut: 'Shift+,', section: 'change', applies: ({ floor, selected }) => wallsIn(floor, selected).length > 0 },
-  { id: 'turnRight', name: 'Turn 90° right', shortcut: 'Shift+.', section: 'change', applies: ({ floor, selected }) => wallsIn(floor, selected).length > 0 },
+  { id: 'turnLeft', name: 'Turn 90° left', shortcut: 'Shift+,', section: 'change', applies: turns },
+  { id: 'turnRight', name: 'Turn 90° right', shortcut: 'Shift+.', section: 'change', applies: turns },
   { id: 'flipHinge', name: 'Swap hinge side', shortcut: 'H', section: 'change', common: true, applies: door },
   { id: 'flipSwing', name: 'Swap opening side', shortcut: 'O', section: 'change', common: true, applies: door },
   { id: 'group', name: 'Group', shortcut: 'Mod+G', section: 'arrange', common: true, applies: (context) => lockable(context.selected).length > 1 && !oneGroup(context) },
@@ -62,7 +63,7 @@ export const ACTIONS: readonly Action[] = [
   { id: 'align-bottom', name: 'Align bottom', section: 'space', applies: units(2) },
   { id: 'spaceAcross', name: 'Space evenly across', section: 'space', applies: units(3) },
   { id: 'spaceUp', name: 'Space evenly up', section: 'space', applies: units(3) },
-  { id: 'selectAll', name: 'Select all', shortcut: 'Mod+A', section: 'general', applies: ({ floor }) => Object.keys(floor.walls).length > 0 },
+  { id: 'selectAll', name: 'Select all', shortcut: 'Mod+A', section: 'general', applies: ({ floor }) => Object.keys(floor.walls).length + Object.keys(floor.elements).length > 0 },
   { id: 'delete', name: 'Delete', shortcut: 'Delete', section: 'general', common: true, applies: (context) => some(context) && !single('vertex')(context) },
   { id: 'delete', name: 'Join into one wall', shortcut: 'Delete', section: 'general', applies: single('vertex') },
 ];
@@ -90,7 +91,8 @@ function matches(shortcut: string, press: KeyPress): boolean {
 export const OTHER_KEYS: readonly { name: string; shortcut: string }[] = [
   { name: 'Select tool', shortcut: 'V' }, { name: 'Wall tool', shortcut: 'W' }, { name: 'Room tool', shortcut: 'R' },
   { name: 'Door tool', shortcut: 'D' }, { name: 'Window tool', shortcut: 'N' }, { name: 'Measure tool', shortcut: 'M' },
-  { name: 'Tiles tool', shortcut: 'T' }, { name: 'Finishes tool', shortcut: 'F' },
+  { name: 'Tiles tool', shortcut: 'T' }, { name: 'Finishes tool', shortcut: 'F' }, { name: 'Partition tool', shortcut: 'P' }, { name: 'Cut-out tool', shortcut: 'C' },
+  { name: 'Platform tool', shortcut: 'E' }, { name: 'Ceiling tool', shortcut: 'G' }, { name: 'Column tool', shortcut: 'K' }, { name: 'Beam tool', shortcut: 'B' }, { name: 'Stairs tool', shortcut: 'S' },
   { name: 'Undo', shortcut: 'Mod+Z' }, { name: 'Redo', shortcut: 'Mod+Shift+Z' },
   { name: 'Leave the current mode, then clear the selection', shortcut: 'Escape' },
   { name: 'Move by one grid step', shortcut: 'Arrow keys' }, { name: 'Move by ten grid steps', shortcut: 'Shift+Arrow keys' }, { name: 'Move by 1 mm', shortcut: 'Alt+Arrow keys' },

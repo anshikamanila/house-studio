@@ -1,11 +1,16 @@
-import { cellsOf, ceilingOf, faceHeight, openingsOn, surfacesOf } from '@house/finishes';
-import { boundsOf, deriveFloor, dot, leftOf, subtract, wallRun, type DerivedWall, type Point } from '@house/geometry';
+import { areasOf, faceBase, faceHeight, openingsOn, surfacesOf } from '@house/finishes';
+import { boundsOf, cutAway, deriveFloor, dot, joinedCells, leftOf, subtract, triangulate, wallRun, type DerivedWall, type Point } from '@house/geometry';
 import { includes, planDrag, planSlide, type Plan, type Selection } from '@house/interaction';
-import { activeRooms, type FaceRef, type Floor, type FloorId, type Material, type OpeningId, type Project, type RoomId, type WallId } from '@house/model';
-import { EYE_HEIGHT, addPolygon, lift, newMesh, openingParts, surfaceMesh, thresholds, walk, wallSolid, type Mesh as Triangles, type Part } from '@house/scene3d';
+import {
+  activeRooms, areaRings, beamTop, ceilingOf, columnTop, elementsOf, footprintOf, stairHoles, stairOf, undersideOf,
+  type Element, type FaceRef, type Floor, type FloorId, type GlassSpec, type Material, type OpeningId, type Project, type RoomId, type WallId,
+} from '@house/model';
+import {
+  EYE_HEIGHT, addPolygon, elementMesh, lift, liningMesh, newMesh, openingPieces, surfaceMesh, thresholds, walk, wallFrame, wallSolid, type Mesh as Triangles, type Part, type Standing,
+} from '@house/scene3d';
 import {
   BoxGeometry, Color, DirectionalLight, Group, HemisphereLight, Mesh, MeshStandardMaterial, NeutralToneMapping, PCFShadowMap, PMREMGenerator, PerspectiveCamera,
-  Plane, PlaneGeometry, Raycaster, Scene, Vector2, Vector3, WebGLRenderer, type Object3D,
+  Plane, Raycaster, Scene, Vector2, Vector3, WebGLRenderer, type Object3D,
 } from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
@@ -27,6 +32,8 @@ export interface StageState {
   walls: WallStyle;
   allFloors: boolean;
   openDoors: boolean;
+  /** Shows false ceilings from outside as well. */
+  ceilings: boolean;
   snap: boolean;
 }
 export interface Picked { item: Selection | null; floorId: FloorId; shift: boolean; face?: FaceRef; middle?: number }
@@ -37,6 +44,8 @@ interface Events {
   onDrag: (plan: Plan, done: boolean) => void;
   onDragCancelled: () => void;
   onWalk: (walking: boolean) => void;
+  /** The walker has taken the stairs to another floor. */
+  onFloor: (id: FloorId) => void;
 }
 export interface CameraPlace {
   position: [number, number, number];
@@ -63,7 +72,7 @@ export class Stage {
   private readonly controls: OrbitControls;
   private readonly sun = new DirectionalLight('#fff6ea', 1.9);
   private readonly sky = new HemisphereLight('#ffffff', '#b8b2a8', 0.75);
-  private readonly ground = new Mesh(new PlaneGeometry(400, 400), new MeshStandardMaterial({ roughness: 1 }));
+  private readonly ground = new Mesh(groundWith([]), new MeshStandardMaterial({ roughness: 1 }));
   private readonly house = new Group();
   private readonly outline = new LineSegments2(new LineSegmentsGeometry(), new LineMaterial({ linewidth: 3, depthTest: false, transparent: true }));
   private readonly made = new Map<string, Object3D>();
@@ -76,7 +85,8 @@ export class Stage {
   private press: Vector2 | null = null;
   private frame = 0;
   private shadowsStale = true;
-  private walking: { at: Point; yaw: number; pitch: number; keys: Set<string>; before: CameraPlace; last: number } | null = null;
+  private groundKey = '';
+  private walking: { now: Standing; /** The height of the eyes above the zero level, which follows steps smoothly. */ eye: number; yaw: number; pitch: number; keys: Set<string>; before: CameraPlace; last: number } | null = null;
   private flight: { from: CameraPlace; to: CameraPlace; began: number; then: () => void } | null = null;
 
   constructor(private readonly host: HTMLElement, private readonly events: Events, start: CameraPlace | null) {
@@ -101,7 +111,6 @@ export class Stage {
       frame: new MeshStandardMaterial({ color: '#f2f1ed', roughness: 0.5 }), leaf: new MeshStandardMaterial({ color: '#f4f3ef', roughness: 0.55 }),
       glass: new MeshStandardMaterial({ color: '#c4dbe2', roughness: 0.05, transparent: true, opacity: 0.22 }), metal: new MeshStandardMaterial({ color: '#8c8f92', roughness: 0.35, metalness: 0.9 }),
     };
-    this.ground.rotation.x = -Math.PI / 2;
     this.ground.receiveShadow = true;
     this.sun.castShadow = true;
     this.sun.shadow.mapSize.set(2048, 2048);
@@ -188,8 +197,9 @@ export class Stage {
     this.state = state;
     this.rebuild();
     const reshaped = this.fitted !== null && Math.abs(this.fitted - this.camera.aspect) > 0.01;
-    if ((first && (!this.placed || reshaped)) || movedFloor) this.fit();
-    if (movedFloor && this.walking) this.stopWalking();
+    const followed = this.walking?.now.floorId === state.floorId;
+    if (movedFloor && this.walking && !followed) this.stopWalking();
+    if ((first && (!this.placed || reshaped)) || (movedFloor && !this.walking)) this.fit();
     this.render();
   }
 
@@ -202,10 +212,17 @@ export class Stage {
     const cut = state.walls === 'cut' && !inside ? CUT_HEIGHT : Infinity;
     const wanted = new Map<string, () => Object3D>();
     const index = project.floorOrder.indexOf(floorId);
+    const stairs = project.floorOrder.some((id) => stairHoles(project, id).length > 0);
+    const floors: Floor[] = [];
     project.floorOrder.forEach((id, at) => {
       const floor = project.floors[id];
       // The floors below hold the shown one up. Floors above would hide it.
-      if (floor && (id === floorId || (state.allFloors && !inside) || (state.allFloors && at < index))) this.addFloor(wanted, project, floor, id === floorId ? cut : Infinity, inside);
+      // From inside, the next floors can be seen up and down the stairs.
+      const near = inside && Math.abs(at - index) === 1 && stairs;
+      if (floor && (id === floorId || near || (state.allFloors && !inside) || (state.allFloors && at < index))) {
+        floors.push(floor);
+        this.addFloor(wanted, project, floor, id === floorId ? cut : Infinity, inside);
+      }
     });
     for (const [key, object] of this.made) {
       if (wanted.has(key)) continue;
@@ -220,8 +237,15 @@ export class Stage {
       this.house.add(object);
     }
     this.drawOutline();
-    const lowest = project.floors[project.floorOrder[0] ?? floorId]?.elevation ?? 0;
-    this.ground.position.y = (state.allFloors ? lowest : project.floors[floorId]?.elevation ?? 0) * METRE - 0.02;
+    const [lowest] = floors;
+    this.ground.position.y = (lowest?.elevation ?? 0) * METRE - 0.02;
+    // The ground is open where a floor goes below it.
+    const pits = lowest ? elementsOf(lowest, 'platform').filter((element) => element.height < 0).flatMap((element) => triangulate(areaRings(lowest, element.outline) ?? [])) : [];
+    if (coordinates(pits.flat()) !== this.groundKey) {
+      this.groundKey = coordinates(pits.flat());
+      this.ground.geometry.dispose();
+      this.ground.geometry = groundWith(pits);
+    }
     this.placeSun();
   }
 
@@ -238,27 +262,39 @@ export class Stage {
       const own = openingsOn(floor, wall.id);
       const out = outwardsOf(wall, floor.elevation);
       outwards.set(wall.id, out);
-      const shape = `${coordinates(wall.outline)} ${floor.walls[wallId]?.height ?? 0} ${cut} ${JSON.stringify(own.map(({ offset, width, sill, height }) => [offset, width, sill, height]))}`;
-      wanted.set(`wall ${base} ${wall.id} ${shape} ${out ? 'out' : ''}`, () =>
-        at(this.solid(wallSolid(floor, wall, cut), this.plain.plaster, { floorId: floor.id, item: { kind: 'wall', id: wallId }, wallId }, out)));
+      const stored = floor.walls[wallId];
+      if (!stored) continue;
+      const pick: Pick = { floorId: floor.id, item: { kind: 'wall', id: wallId }, wallId };
+      const shape = `${coordinates(wall.outline)} ${stored.height} ${cut} ${JSON.stringify(own.map((opening) => [
+        opening.offset, opening.width, opening.sill, opening.height, ...(opening.kind === 'cutout' ? [opening.spec.shape, opening.spec.niche, opening.materialId !== null] : []),
+      ]))} ${out ? 'out' : ''}`;
+      if (stored.frame || stored.glass) {
+        const { construction, frame, glass } = stored;
+        wanted.set(`frame ${base} ${wall.id} ${shape} ${JSON.stringify([construction, frame, glass, faceBase(floor, wall, 'left'), faceBase(floor, wall, 'right')])}`, () => {
+          const group = new Group();
+          const parts = wallFrame(floor, wall, cut);
+          if (parts && frame) group.add(this.solid(parts.frame, this.finish(plainMaterial(frame.colour, construction === 'timber' ? 0 : 0.5), false), pick, null));
+          if (parts?.panes) group.add(this.pane(parts.panes.mesh, parts.panes.glass, pick));
+          group.userData.outwards = out;
+          return at(group);
+        });
+        if (construction === 'glass') continue;
+      }
+      wanted.set(`wall ${base} ${wall.id} ${shape}`, () => at(this.solid(wallSolid(floor, wall, cut, true), this.plain.plaster, pick, out)));
     }
     for (const opening of derived.openings.values()) {
       const stored = floor.openings[opening.id as OpeningId];
       if (!stored || stored.sill >= cut) continue;
       const material = stored.materialId ? project.materials[stored.materialId] : undefined;
       const open = this.state?.openDoors ?? false;
-      wanted.set(`opening ${base} ${JSON.stringify(stored)} ${coordinates([opening.leftNear, opening.leftFar, opening.rightNear])} ${cut} ${open} ${lookKey(material)}`, () => {
+      wanted.set(`opening ${base} ${JSON.stringify(stored)} ${coordinates([opening.leftNear, opening.leftFar, opening.rightNear])} ${cut} ${open} ${lookKey(material)} ${opening.wall.leftRoom === null} ${opening.wall.rightRoom === null}`, () => {
         const group = new Group();
         const pick: Pick = { floorId: floor.id, item: { kind: 'opening', id: stored.id }, wallId: stored.wallId };
-        for (const part of openingParts(floor, opening, { open, cut })) {
-          const painted = material && (part.role === 'leaf' || (stored.kind === 'window' && part.role === 'frame')) ? this.finish(material, false, false) : this.plain[part.role];
-          const mesh = new Mesh(new BoxGeometry(part.size[0] * METRE, part.size[1] * METRE, part.size[2] * METRE), painted);
-          placePart(mesh, part);
-          mesh.castShadow = part.role !== 'glass';
-          mesh.receiveShadow = true;
-          mesh.userData.pick = pick;
-          group.add(mesh);
+        for (const { role, mesh, glass } of openingPieces(floor, opening, { open, cut })) {
+          if (role === 'glass') group.add(this.pane(mesh, glass, pick));
+          else group.add(this.solid(mesh, material && (role === 'leaf' || (stored.kind !== 'door' && role === 'frame')) ? this.finish(material, false) : this.plain[role], pick, null));
         }
+        if (material && stored.kind === 'cutout') group.add(this.solid(liningMesh(floor, stored, cut), this.finish(material, false), pick, null));
         // An unseen box, so that a click anywhere in the opening finds it.
         const top = Math.min(cut, stored.sill + stored.height);
         const { wall } = opening;
@@ -274,19 +310,62 @@ export class Stage {
       });
     }
 
+    const holes = stairHoles(project, floor.id);
+    const surfaces = surfacesOf(floor, holes);
+    // A finish covers the same area exactly, so only one of the two is drawn. Both can be clicked.
+    const covered = new Set(surfaces.filter((surface) => project.materials[surface.finish.materialId]).map((surface) => surface.key));
+    const { floors, ceilings, elements } = areasOf(floor, holes);
+    const plainArea = (cells: readonly Point[][], level: number, down: boolean, pick: Pick, hidden: boolean) => {
+      const mesh = this.solid(flat(cells, level, down), down ? this.plain.plaster : this.plain.floor, pick, null);
+      if (hidden) hide(mesh);
+      return at(mesh);
+    };
+    const stairways = elementsOf(floor, 'stair').map((stair) => ({ rise: stair.rise, parts: stairOf(stair).parts }));
     for (const [id, room] of activeRooms(floor)) {
-      const cells = cellsOf(room);
-      const shape = `${base} ${id} ${coordinates(room.net.flat())}`;
       const pick: Pick = { floorId: floor.id, item: { kind: 'room', id } };
-      wanted.set(`floor ${shape}`, () => at(this.solid(flat(cells, 0), this.plain.floor, pick, null)));
-      if (inside) wanted.set(`ceiling ${shape} ${ceilingOf(floor, id)}`, () => at(this.solid(flat(cells, ceilingOf(floor, id), true), this.plain.plaster, pick, null)));
+      const own = floors.get(id) ?? [];
+      const hidden = covered.has(`floor ${id}`);
+      wanted.set(`floor ${base} ${id} ${hidden} ${coordinates(own.flat())}`, () => plainArea(own, 0, false, pick, hidden));
+      if (!inside) continue;
+      const [above, level, bare] = [ceilings.get(id) ?? [], ceilingOf(floor, id), covered.has(`ceiling ${id}`)];
+      wanted.set(`ceiling ${base} ${id} ${bare} ${level} ${coordinates(above.flat())}`, () => {
+        const mesh = plainArea(above, level, true, pick, bare);
+        mesh.castShadow = false;
+        return mesh;
+      });
+      // One unseen lid that reaches over the walls keeps the sun out. Light would shine through the seams between ceiling, beams and walls.
+      const open = stairways.filter(({ rise }) => rise >= level).flatMap(({ parts }) => parts);
+      const lid = open.reduce<Point[][]>((cells, part) => cutAway(cells, part), triangulate(room.net.length > 1 ? room.net : [room.centreline]));
+      wanted.set(`lid ${base} ${id} ${level} ${coordinates(lid.flat())}`, () => {
+        return at(this.solid(flat(lid, level, true), COVERED, null, null));
+      });
+    }
+    for (const element of Object.values(floor.elements)) {
+      if (element.kind === 'ceiling' && !this.showsCeiling(element, inside)) continue;
+      const pick: Pick = { floorId: floor.id, item: { kind: 'element', id: element.id } };
+      const parts = elements.get(element.id)?.parts ?? [];
+      const finished = parts.some((_, index) => covered.has(`${element.kind === 'ceiling' ? 'ceiling' : 'floor'} ${element.id} ${index}`));
+      const material = 'materialId' in element && element.materialId ? project.materials[element.materialId] : undefined;
+      const [bottom, top] = extentOf(floor, element);
+      const key = `element ${base} ${JSON.stringify({ ...element, name: '', locked: false })} ${coordinates(footprintOf(floor, element))} ${bottom} ${top} ${cut} ${finished} ${coordinates(parts.flatMap(({ cells }) => cells.flat()))} ${lookKey(material)}`;
+      wanted.set(key, () => {
+        const made = elementMesh(floor, element, holes, cut);
+        const group = new Group();
+        group.add(this.solid(made.sides, material ? this.finish(material, false) : this.plain.plaster, pick, null));
+        const face = this.solid(made.flat, element.kind === 'ceiling' ? this.plain.plaster : this.plain.floor, pick, null);
+        if (finished) hide(face);
+        group.add(face);
+        return at(group);
+      });
     }
     const doorways = thresholds(floor);
     if (doorways.length > 0) wanted.set(`doorways ${base} ${coordinates(doorways.flat())}`, () => at(this.solid(flat(doorways, 0), this.plain.floor, null, null)));
 
-    for (const surface of surfacesOf(floor)) {
+    for (const surface of surfaces) {
       const material = project.materials[surface.finish.materialId];
-      if (!material || (surface.on === 'ceiling' && !inside)) continue;
+      const [first] = surface.refs;
+      const lowered = first?.on === 'element' ? floor.elements[first.elementId] : undefined;
+      if (!material || (surface.on === 'ceiling' && !(lowered ? this.showsCeiling(lowered, inside) : inside))) continue;
       const starts = surface.finish.kind === 'tiles' && surface.finish.origin.at === 'wall' ? derived.walls.get(surface.finish.origin.wallId) : undefined;
       const [ref] = surface.refs;
       const key = `finish ${base} ${surface.key} ${cut} ${JSON.stringify([surface.cells, surface.finish, surface.wall, surface.level])} ${lookKey(material)} ${starts ? coordinates(starts.outline) : ''}`;
@@ -301,6 +380,23 @@ export class Stage {
         return at(group);
       });
     }
+  }
+
+  /** From outside, a false ceiling would hide the room below it, so it is only shown when asked for or chosen. */
+  private showsCeiling(element: Element, inside: boolean): boolean {
+    return inside || (this.state?.ceilings ?? false) || (this.state?.selected.some((item) => item.kind === 'element' && item.id === element.id) ?? false);
+  }
+
+  private pane(triangles: Triangles, glass: GlassSpec | null, pick: Pick): Mesh {
+    const key = JSON.stringify(glass);
+    let material = glass ? this.finishes.get(key) : this.plain.glass;
+    if (!material) {
+      material = new MeshStandardMaterial({ color: glass?.tint ?? '#ffffff', roughness: 0.05, transparent: true, opacity: Math.max(0.08, 1 - (glass?.transparency ?? 0)), depthWrite: false });
+      this.finishes.set(key, material);
+    }
+    const mesh = this.solid(triangles, material, pick, null);
+    mesh.castShadow = false;
+    return mesh;
   }
 
   private solid(triangles: Triangles, material: MeshStandardMaterial, pick: Pick | null, outwards: Outwards | null): Mesh {
@@ -338,7 +434,7 @@ export class Stage {
 
   private bounds() {
     const floor = this.state?.project.floors[this.state.floorId];
-    const box = floor && boundsOf([...deriveFloor(floor).walls.values()].flatMap((wall) => wall.outline));
+    const box = floor && boundsOf([...[...deriveFloor(floor).walls.values()].flatMap((wall) => wall.outline), ...Object.values(floor.elements).flatMap((element) => footprintOf(floor, element))]);
     return { floor, box: box ?? { minX: 0, minY: 0, maxX: 6000, maxY: 5000 } };
   }
 
@@ -388,7 +484,7 @@ export class Stage {
     if (this.shadowsStale) this.renderer.shadowMap.needsUpdate = true;
     this.shadowsStale = false;
     this.renderer.render(this.scene, this.camera);
-    if (this.flight || (this.walking && this.walking.keys.size > 0)) this.render();
+    if (this.flight || (this.walking && (this.walking.keys.size > 0 || this.climbing))) this.render();
   };
 
   private readonly resize = () => {
@@ -437,9 +533,9 @@ export class Stage {
     const { hit, pick, ray } = this.hitAt(event);
     if (!hit || !pick || pick.floorId !== state.floorId || pick.item.kind === 'room' || !includes(state.selected, pick.item)) return;
     const wall = pick.wallId ? deriveFloor(state.project.floors[pick.floorId] ?? emptyFloor).walls.get(pick.wallId) : undefined;
-    if (!wall) return;
+    if (!wall && pick.item.kind !== 'element') return;
     const single = pick.item.kind === 'opening' && state.selected.length === 1;
-    const normal = single ? new Vector3(-wall.direction.y, 0, -wall.direction.x) : new Vector3(0, 1, 0);
+    const normal = single && wall ? new Vector3(-wall.direction.y, 0, -wall.direction.x) : new Vector3(0, 1, 0);
     const plane = new Plane().setFromNormalAndCoplanarPoint(normal.normalize(), hit.point);
     const start = ray.intersectPlane(plane, new Vector3());
     if (!start) return;
@@ -552,8 +648,8 @@ export class Stage {
     // Looks along the longer side of the room.
     const box = boundsOf(room.net[0] ?? []);
     const wide = box !== null && box.maxX - box.minX > box.maxY - box.minY;
-    const at = walk(floor, room.label, room.label);
-    this.walking = { at, yaw: wide ? -Math.PI / 2 : 0, pitch: -0.05, keys: new Set(), before, last: 0 };
+    const now = walk(this.state?.project ?? never(), { floorId: floor.id, at: room.label }, room.label);
+    this.walking = { now, eye: floor.elevation + now.level + EYE_HEIGHT, yaw: wide ? -Math.PI / 2 : 0, pitch: -0.05, keys: new Set(), before, last: 0 };
     this.camera.fov = 65;
     this.camera.updateProjectionMatrix();
     this.rebuild();
@@ -577,15 +673,15 @@ export class Stage {
 
   /** Where the walker is on the plan. */
   get standing(): Point | null {
-    return this.walking?.at ?? null;
+    return this.walking?.now.at ?? null;
   }
 
+  private climbing = false;
   private step(now: number) {
     const { walking, state } = this;
-    const floor = state?.project.floors[state.floorId];
-    if (!walking || !floor) return;
+    if (!walking || !state) return;
     const seconds = walking.last === 0 ? 0 : Math.min(0.1, (now - walking.last) / 1000);
-    walking.last = walking.keys.size > 0 ? now : 0;
+    walking.last = walking.keys.size > 0 || this.climbing ? now : 0;
     const held = (...keys: string[]) => (keys.some((key) => walking.keys.has(key)) ? 1 : 0);
     if (seconds > 0) {
       walking.yaw += (held('arrowleft', 'q') - held('arrowright', 'e')) * 1.7 * seconds;
@@ -594,10 +690,16 @@ export class Stage {
       const reach = (WALK_SPEED * seconds) / Math.max(1, Math.hypot(ahead, aside));
       const [sin, cos] = [Math.sin(walking.yaw), Math.cos(walking.yaw)];
       // Facing up the plan at yaw 0, and to the left as it grows.
-      const to = { x: walking.at.x + (-sin * ahead + cos * aside) * reach, y: walking.at.y + (cos * ahead + sin * aside) * reach };
-      if (ahead !== 0 || aside !== 0) walking.at = walk(floor, walking.at, to);
+      const { at, floorId } = walking.now;
+      const to = { x: at.x + (-sin * ahead + cos * aside) * reach, y: at.y + (cos * ahead + sin * aside) * reach };
+      if (ahead !== 0 || aside !== 0) walking.now = walk(state.project, walking.now, to);
+      if (walking.now.floorId !== floorId) this.events.onFloor(walking.now.floorId);
     }
-    this.camera.position.set(...toScene(walking.at, floor.elevation + EYE_HEIGHT));
+    const eye = (state.project.floors[walking.now.floorId]?.elevation ?? 0) + walking.now.level + EYE_HEIGHT;
+    const rest = eye - walking.eye;
+    walking.eye = Math.abs(rest) < 1 ? eye : walking.eye + rest * Math.min(1, Math.max(seconds, 1 / 60) * 9);
+    this.climbing = walking.eye !== eye;
+    this.camera.position.set(...toScene(walking.now.at, walking.eye));
     this.camera.rotation.set(walking.pitch, walking.yaw, 0, 'YXZ');
   }
 
@@ -629,14 +731,38 @@ const prevent = (event: Event) => { event.preventDefault(); };
 const coordinates = (points: readonly Point[]) => points.map(({ x, y }) => `${x.toFixed(2)},${y.toFixed(2)}`).join(' ');
 const lookKey = (material: Material | undefined) =>
   material ? JSON.stringify([material.look, material.colour, material.repeat, material.roughness, material.metalness, material.look === 'photo' && textureOf(material, false) ? material.assetId : null]) : '';
+const plainMaterial = (colour: string, metalness: number): Material => ({ ...jointMaterial(colour), id: `material_frame-${colour.slice(1)}`, name: 'Frame', category: 'paint', roughness: 0.55, metalness });
 const jointMaterial = (colour: string): Material => ({
   id: `material_joint-${colour.slice(1)}`, name: 'Joint', category: 'ceramic', look: 'plain', colour, assetId: null, repeat: { width: 1000, height: 1000 }, roughness: 0.95, metalness: 0,
 });
 
 function flat(cells: readonly Point[][], level: number, down = false): Triangles {
   const mesh = newMesh();
-  for (const cell of cells) addPolygon(mesh, (down ? [...cell].reverse() : cell).map((p) => lift(p, level)));
+  for (const cell of joinedCells(cells)) addPolygon(mesh, (down ? [...cell].reverse() : cell).map((p) => lift(p, level)));
   return mesh;
+}
+
+const never = (): never => { throw new Error('Nothing is shown yet.'); };
+/** Covered by a finish. It is not drawn, but it still casts a shadow and is found by a click. */
+const COVERED = new MeshStandardMaterial({ colorWrite: false, depthWrite: false });
+function hide(mesh: Mesh) {
+  mesh.material = COVERED;
+}
+const FAR = 200_000;
+function groundWith(pits: readonly Point[][]) {
+  const all = [[{ x: -FAR, y: -FAR }, { x: FAR, y: -FAR }, { x: FAR, y: FAR }, { x: -FAR, y: FAR }]];
+  return geometryOf(flat(pits.reduce<Point[][]>((cells, pit) => cutAway(cells, pit), all), 0));
+}
+
+/** The lowest and highest point of an element. */
+function extentOf(floor: Floor, element: Element): [number, number] {
+  switch (element.kind) {
+    case 'platform': return [Math.min(0, element.height), Math.max(0, element.height)];
+    case 'ceiling': return [undersideOf(floor, element), undersideOf(floor, element) + element.thickness];
+    case 'column': return [element.base, columnTop(floor, element)];
+    case 'beam': return [beamTop(floor, element) - element.depth, beamTop(floor, element)];
+    case 'stair': return [0, element.rise];
+  }
 }
 
 function placePart(mesh: Mesh, { centre, angle }: Omit<Part, 'role' | 'size'>) {
@@ -662,7 +788,8 @@ function outlineOf(floor: Floor, item: Selection, cut: number): number[][] {
   const derived = deriveFloor(floor);
   const box = (ring: readonly Point[], bottom: number, top: number) => ring.flatMap((a, index) => {
     const b = ring[(index + 1) % ring.length] ?? a;
-    return [[...toScene(a, bottom), ...toScene(b, bottom)], [...toScene(a, top), ...toScene(b, top)], [...toScene(a, bottom), ...toScene(a, top)]];
+    // A round shape has too many corners for a line at each.
+    return [[...toScene(a, bottom), ...toScene(b, bottom)], [...toScene(a, top), ...toScene(b, top)], ...(ring.length > 12 ? [] : [[...toScene(a, bottom), ...toScene(a, top)]])];
   });
   if (item.kind === 'wall') {
     const wall = derived.walls.get(item.id);
@@ -672,6 +799,12 @@ function outlineOf(floor: Floor, item: Selection, cut: number): number[][] {
     const [opening, stored] = [derived.openings.get(item.id), floor.openings[item.id]];
     if (!opening || !stored || stored.sill >= cut) return [];
     return box([opening.rightNear, opening.rightFar, opening.leftFar, opening.leftNear], stored.sill, Math.min(cut, stored.sill + stored.height));
+  }
+  if (item.kind === 'element') {
+    const element = floor.elements[item.id];
+    if (!element) return [];
+    const [bottom, top] = extentOf(floor, element);
+    return bottom >= cut ? [] : box(footprintOf(floor, element), bottom, Math.min(cut, top));
   }
   if (item.kind !== 'room') return [];
   return (activeRooms(floor).get(item.id)?.net ?? []).flatMap((ring) => ring.map((a, index) => [...toScene(a, 10), ...toScene(ring[(index + 1) % ring.length] ?? a, 10)]));

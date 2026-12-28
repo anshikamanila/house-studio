@@ -3,6 +3,7 @@ import { UNIT_LABELS, formatLength, type Floor, type Project } from '@house/mode
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useStore } from 'zustand';
 import { BIN, type Editor } from '../plan2d/editor.ts';
+import { CHOOSING } from '../plan2d/newItems.ts';
 import { Button, Dialog, DialogActions, ErrorText, inputClass } from '../ui/controls.tsx';
 import { showShortcut } from './shortcut.ts';
 
@@ -13,10 +14,12 @@ export function SelectionTools({ editor, project, floor }: { editor: Editor; pro
   const menu = useStore(editor.store, (state) => state.menu);
   const dimension = useStore(editor.store, (state) => state.dimension);
   const dragging = useStore(editor.store, (state) => state.dragging || state.box !== null);
+  // The choices of the current tool take the same place.
+  const choosing = useStore(editor.store, (state) => CHOOSING.includes(state.tool));
   const context: ActionContext = { floor, selected, canPaste: clip !== null };
   return (
     <>
-      {selected.length > 0 && !dragging && <Toolbar editor={editor} context={context} />}
+      {selected.length > 0 && !dragging && !choosing && <Toolbar editor={editor} context={context} />}
       {dragging && <Bin editor={editor} />}
       {menu && <ActionMenu key={`${menu.x} ${menu.y}`} editor={editor} context={context} at={menu} />}
       {dimension && (

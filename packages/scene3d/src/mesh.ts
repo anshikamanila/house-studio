@@ -1,4 +1,4 @@
-import type { Point } from '@house/geometry';
+import { triangulate, type Point } from '@house/geometry';
 
 /**
  * Plain triangles in millimetres, three corners each. X is right, Y is up and Z is towards the viewer,
@@ -62,4 +62,25 @@ export function measureSolid({ positions }: Mesh): { volume: number; open: numbe
     sz += (p[0] * q[1] - p[1] * q[0]) / 2;
   }
   return { volume, open: Math.hypot(sx, sy, sz) };
+}
+
+/** A closed block standing on an anticlockwise outline. */
+export function addPrism(mesh: Mesh, ring: readonly Point[], bottom: number, top: number, shade = 1) {
+  if (ring.length < 3 || top - bottom < 1e-6) return;
+  for (const triangle of triangulate([ring])) {
+    addPolygon(mesh, triangle.map((p) => lift(p, top)), triangle, shade);
+    addPolygon(mesh, [...triangle].reverse().map((p) => lift(p, bottom)));
+  }
+  addSides(mesh, [ring], bottom, top);
+}
+/** The upright faces around outlines, facing out. Texture positions run along each side and up. */
+export function addSides(mesh: Mesh, rings: readonly (readonly Point[])[], bottom: number, top: number) {
+  if (top - bottom < 1e-6) return;
+  for (const ring of rings) {
+    ring.forEach((a, index) => {
+      const b = ring[(index + 1) % ring.length] ?? a;
+      const length = Math.hypot(b.x - a.x, b.y - a.y);
+      addPolygon(mesh, [lift(a, bottom), lift(b, bottom), lift(b, top), lift(a, top)], [{ x: 0, y: bottom }, { x: length, y: bottom }, { x: length, y: top }, { x: 0, y: top }]);
+    });
+  }
 }

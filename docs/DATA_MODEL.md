@@ -308,44 +308,63 @@ interface Layer { id; name; visible: boolean; locked: boolean }
 - Walls and openings have `locked`; objects will too. A command that would change a locked item, **including indirectly**, is refused and names it. A wall counts as changed if an end, its thickness or its height changes. An opening is locked to its place on its wall, so it may move with the wall. Restoring a version ignores locks.
 - Built-in categories (architecture, furniture, lighting, electrical, plumbing, annotations) come from the entity type. User layers are for objects. Hiding affects display and selection, never quantities or cost.
 
-### 9.5 Architectural elements (Phase 6)
+### 9.5 Architectural elements (Phase 6, schema version 4)
 
 **Walls and partitions.** A partition is a wall, so joins, rooms and openings keep working.
 
 ```ts
-interface Wall { …; construction: 'solid' | 'timber' | 'metal' | 'glass'; frame: FrameSpec | null;
-                 dividesRooms: boolean; locked: boolean }
+interface Wall { …; construction: 'solid' | 'timber' | 'metal' | 'glass'; dividesRooms: boolean;
+                 frame: { post; rail; spacing; colour } | null; glass: GlassSpec | null }
+interface GlassSpec { thickness: number; tint: Hex; transparency: number }   // 0 to 1
 ```
 
-`frame` holds post and rail sizes and spacing for framed types; glass adds thickness, tint and transparency. Wall height is already stored per wall. With `dividesRooms: false`, as is usual for a low partition, the wall does not split the room but its footprint is subtracted from net area, as in reference shape R5.
+- Timber and metal walls have a frame. A glass wall has glass and may have a frame. A solid wall has neither.
+- A wall with `dividesRooms: false` is left out when rooms are found. Its footprint is subtracted from the net area of the room it stands in. The walls it meets run past it, and it stops at their faces.
+- A glass wall takes no finishes and holds no niches or pocket doors.
 
-**Openings.** One type covers doors, windows and cut-outs.
+**Openings.** Each kind has its own `spec`. `offset`, `width`, `height` and `sill` stay shared.
 
 ```ts
-interface Opening { …;                       // offset, width, height, sill as today
-  kind: 'door' | 'window' | 'cutout';
-  shape: { type: 'rectangle' | 'arch' | 'ellipse' } | { type: 'polygon'; points };  // inside width × height
-  depth: 'through' | { side: 'left' | 'right'; depth: number };                      // a depth makes a niche
-  leaf: LeafSpec | null;                     // hinged, double, French, sliding, folding, pivot, pocket; opening direction
-  glazing: GlazingSpec | null;               // thickness, tint, transparency, panes, frame
-  hardware: HardwareSpec[]; grille: GrilleSpec | null; shutter: ShutterSpec | null }
+door:   { type: 'hinged' | 'double' | 'french' | 'sliding' | 'folding' | 'pivot' | 'pocket'; handle; hinges; lock }
+window: { frame; across; up; glass: GlassSpec; grille: { pattern; spacing } | null; shutter: { type; open } | null }
+cutout: { shape; niche: { side; depth } | null; glass: GlassSpec | null; frame; shelves: { count; thickness } | null }
+shape:  { type: 'rectangle' | 'arch' | 'ellipse' } | { type: 'polygon'; points }
 ```
 
-Added invariants: a niche is shallower than its wall; niches on opposite sides of one place do not meet; a pocket door needs clear wall beside it at least as wide as the leaf, with no other opening in it; hardware lies on the leaf.
+- Polygon points are fractions of the width and height, from the lower corner nearest the wall's start. The shape therefore always fits its box and keeps its form when resized.
+- An arch is a half ellipse as wide as the opening. Its rise is half the width, or the whole height if that is less.
+- `hinge` is the end a leaf turns on, slides towards or folds towards. `swingSide` is the side it opens to.
+- When a wall is turned round, hinge, side, niche side and polygon are all mirrored, so nothing moves on the plan.
+- Clear width is what is left between the frames when every leaf is fully open. Plan, 3D and the panel all read `doorLeaves`.
 
-**Floor regions.** Raised platforms, split levels and sunken seating.
+**Elements.** Everything that stands apart from walls is in `Floor.elements`, one table with one union. Selecting, moving, copying, grouping, locking and deleting are written once.
 
 ```ts
-interface FloorRegion { id; name; outline: { room: RoomId } | { polygon: Point[] }; height: number; edge: 'riser' | 'open' }
+type Element = { id; name; locked } & (
+  | { kind: 'platform'; outline: Outline; height; steps: { side; risers; going; width } | null; finish }
+  | { kind: 'ceiling';  outline: Outline; drop; thickness; finish }
+  | { kind: 'column'; at; rotation; section: { type: 'rectangle'; width; depth } | { type: 'round'; diameter }; base; height | null; materialId }
+  | { kind: 'beam'; from; to; width; depth; top | null; materialId }
+  | { kind: 'stair'; at; rotation; width; risers; going; rise; turn: 'none' | 'left' | 'right'; after; style; materialId })
+type Outline = { kind: 'room'; roomId } | { kind: 'polygon'; points }
 ```
 
-`height` is relative to the floor level and is negative for a sunken area. A polygon is an element the user drew. It is not a stored copy of a room, so the rule against storing room polygons still holds. Regions do not overlap, and lie inside the walls. Openings keep their sill from the floor level, and the inspector also shows the height above the region. A door that a raised region would block is reported by name.
+- A platform's `height` is relative to the floor level and negative if it is sunken. A null `finish` takes the room's.
+- A polygon is something the user drew. It is not a stored copy of a room. An outline that names a room follows that room, and goes when the room's record goes.
+- Riser height is never stored. It is the rise divided by the number of risers, so risers are equal and add up.
+- A stair whose rise equals the distance to the floor above cuts a hole of its own footprint there. The hole is derived.
+- A null column height or beam top means the ceiling.
+- The underside of a false ceiling is `drop` below the ceiling, and its thickness goes upwards from there.
+- Columns and platforms are subtracted from the room's floor finish. The app makes no structural claims.
 
-**Stairs and steps.** `Stair { path, width, bottom, top, risers, going, treadThickness }`. Riser height is calculated as rise ÷ risers, so risers are always equal and always add up. A stair between floors cuts its own hole in the upper floor.
+**Added invariants**
 
-**Ceilings.** `Floor.ceilingHeight` is the default and a room may override it. A false ceiling is `CeilingRegion { outline, drop, thickness, edge }`, using the same outlines as a floor region.
-
-**Columns and beams.** `Column { x, y, rotation, section, base, top }` and `Beam { start, end, section, top }`. Columns are subtracted from floor finish quantities. The app makes no structural claims about either.
+15. A niche is shallower than its wall. (Openings never share a stretch of wall, so opposite niches cannot meet.)
+16. A pocket door has clear wall beside it at least as long as its leaf, and a wall at least 80 thick.
+17. Outlines are simple polygons. Platforms do not overlap each other, nor do false ceilings, and neither crosses a wall that divides rooms.
+18. A false ceiling is no thicker than its drop and leaves some height beneath it.
+19. Steps belong to a drawn platform and refer to one of its sides. A turning stair has at least one step before and after its landing.
+20. Frame and glass match the wall's construction.
 
 ### 9.6 Finishes, materials and tiles
 

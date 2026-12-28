@@ -1,4 +1,4 @@
-import type { FloorId, MaterialId, Project, RoomId, SurfaceRef } from '@house/model';
+import { stairHoles, type FloorId, type MaterialId, type Project, type RoomId, type SurfaceRef } from '@house/model';
 import { layoutOf, surfacesOf, type Surface } from './surfaces.ts';
 
 /** Tiles to buy. One whole tile is counted for each cut piece, so offcuts are not reused. */
@@ -40,7 +40,7 @@ export function schedule(project: Project): ScheduleRow[] {
   return project.floorOrder.flatMap((floorId) => {
     const floor = project.floors[floorId];
     if (!floor) return [];
-    return surfacesOf(floor).map((surface) => {
+    return surfacesOf(floor, stairHoles(project, floorId)).map((surface) => {
       const layout = layoutOf(floor, surface);
       const { finish } = surface;
       return {

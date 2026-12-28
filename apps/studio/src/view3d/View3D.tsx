@@ -4,7 +4,7 @@ import { useStore } from 'zustand';
 import { downloadFile } from '../app/download.ts';
 import { useTheme } from '../app/theme.ts';
 import { usePhotos } from '../materials/textures.ts';
-import type { Editor } from '../plan2d/editor.ts';
+import { isOpeningTool, type Editor } from '../plan2d/editor.ts';
 import { preferences } from '../state/preferences.ts';
 import { Button, Check, Segments, ViewOptions } from '../ui/controls.tsx';
 import { Stage, type CameraPlace } from './Stage.ts';
@@ -41,6 +41,7 @@ export default function View3D({ editor, project, base, floor }: { editor: Edito
           if (done) editor.carry(plan);
         },
         onDragCancelled: () => { editor.tryPlan(null); },
+        onFloor: editor.setFloor,
         onWalk: (inside) => {
           setWalking(inside);
           if (!inside) return;
@@ -77,13 +78,14 @@ export default function View3D({ editor, project, base, floor }: { editor: Edito
       <ViewOptions>
         {walking ? (
           <>
-            <p className="px-2">W, A, S and D or the arrow keys walk. Drag to look around.</p>
+            <p className="px-2">W, A, S and D or the arrow keys walk. Drag to look around. Walk onto stairs to change floor.</p>
             <Button className="ml-auto h-8" onClick={() => { stage?.stopWalking(); }}>Leave walk</Button>
           </>
         ) : (
           <>
             <Segments label="Walls" value={view3d.walls} options={[['near', 'Hide near walls'], ['cut', 'Cut low'], ['whole', 'Whole']]} onChange={(walls) => { set({ walls }); }} />
             {project.floorOrder.length > 1 && <Check label="All floors" checked={view3d.allFloors} onChange={(allFloors) => { set({ allFloors }); }} />}
+            {Object.values(floor.elements).some((element) => element.kind === 'ceiling') && <Check label="False ceilings" checked={view3d.ceilings} onChange={(ceilings) => { set({ ceilings }); }} />}
             <Check label="Open doors" checked={view3d.openDoors} onChange={(openDoors) => { set({ openDoors }); }} />
             <Button variant="quiet" className="ml-auto h-8" onClick={() => { stage?.fit(); }}>Fit house</Button>
             <Button variant="quiet" className="h-8" onClick={() => { if (stage && !stage.startWalking(roomId)) editor.showNotice('Draw a room first, then walk through it.'); }}>Walk inside</Button>
@@ -97,7 +99,7 @@ export default function View3D({ editor, project, base, floor }: { editor: Edito
         )}
       </ViewOptions>
       <div className="relative min-h-0 flex-1">
-        <div ref={host} data-testid="view3d" className="absolute inset-0" style={{ cursor: tool === 'select' ? 'default' : tool === 'door' || tool === 'window' ? 'crosshair' : 'pointer' }} />
+        <div ref={host} data-testid="view3d" className="absolute inset-0" style={{ cursor: tool === 'select' ? 'default' : isOpeningTool(tool) ? 'crosshair' : 'pointer' }} />
         {failed && <p className="absolute inset-0 grid place-items-center p-8 text-center">This browser cannot show 3D. Turn on hardware acceleration in its settings, then reload the page.</p>}
       </div>
     </section>

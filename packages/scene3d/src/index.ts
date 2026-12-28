@@ -1,3 +1,4 @@
+export * from './elements.ts';
 export * from './mesh.ts';
 export * from './parts.ts';
 export * from './surfaces.ts';

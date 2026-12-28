@@ -1,7 +1,8 @@
 import { UNIT_LABELS, formatLength, lengthText, parseLength, type DisplayUnit, type Floor, type Project } from '@house/model';
-import { useState, type ReactNode } from 'react';
+import { parseColour } from '@house/finishes';
+import { useState, type ComponentProps, type ReactNode } from 'react';
 import type { Editor } from '../plan2d/editor.ts';
-import { Button, CommitField, ErrorText, inputClass } from '../ui/controls.tsx';
+import { Button, Check, CommitField, ErrorText, inputClass } from '../ui/controls.tsx';
 
 export interface PanelProps {
   editor: Editor;
@@ -71,22 +72,44 @@ export function TextField({ label, value, onChange, autoFocus = false }: { label
   );
 }
 
-export function Choice<T extends string>({ label, value, options, onChange }: { label: string; value: T; options: readonly (readonly [T, string])[]; onChange: (value: T) => void }) {
+/** Remembers why the last change was refused, until one succeeds. A change that was refused gives back the reason as text. */
+function useRefusal() {
+  const [reason, setReason] = useState<string | null>(null);
+  return { attempt: (result: unknown) => { setReason(typeof result === 'string' ? result : null); }, message: reason && <ErrorText>{reason}</ErrorText> };
+}
+
+export function Choice<T extends string>({ label, value, options, onChange }: { label: string; value: T; options: readonly (readonly [T, string])[]; onChange: (value: T) => unknown }) {
+  const { attempt, message } = useRefusal();
   return (
-    <label className="block text-sm font-medium text-ink-soft">
-      <span className="mb-1.5 block">{label}</span>
-      <select
-        className={`${inputClass} text-[15px] font-normal`}
-        value={value}
-        onChange={(event) => {
-          const chosen = options.find(([each]) => each === event.target.value);
-          if (chosen) onChange(chosen[0]);
-        }}
-      >
-        {options.map(([each, name]) => <option key={each} value={each}>{name}</option>)}
-      </select>
-    </label>
+    <div>
+      <label className="block text-sm font-medium text-ink-soft">
+        <span className="mb-1.5 block">{label}</span>
+        <select
+          className={`${inputClass} text-[15px] font-normal`}
+          value={value}
+          onChange={(event) => {
+            const chosen = options.find(([each]) => each === event.target.value);
+            if (chosen) attempt(onChange(chosen[0]));
+          }}
+        >
+          {options.map(([each, name]) => <option key={each} value={each}>{name}</option>)}
+        </select>
+      </label>
+      {message}
+    </div>
   );
+}
+
+/** A tick box for a property of the project. */
+export function Tick({ label, checked, onChange }: { label: string; checked: boolean; onChange: (checked: boolean) => unknown }) {
+  const { attempt, message } = useRefusal();
+  return <div><Check label={label} checked={checked} onChange={(next) => { attempt(onChange(next)); }} />{message}</div>;
+}
+
+/** A button that changes the project. */
+export function Change({ children, onClick, ...rest }: Omit<ComponentProps<typeof Button>, 'onClick'> & { onClick: () => unknown }) {
+  const { attempt, message } = useRefusal();
+  return <div><Button {...rest} onClick={() => { attempt(onClick()); }}>{children}</Button>{message}</div>;
 }
 
 /** Two numbers and the buttons that use them. An empty box counts as zero. */
@@ -123,5 +146,43 @@ export function PairForm({ labels, unit, actions }: {
         {actions.map((action, index) => <Button key={action.name} type={index === 0 ? 'submit' : 'button'} disabled={empty} onClick={index === 0 ? undefined : () => { submit(action); }}>{action.name}</Button>)}
       </div>
     </form>
+  );
+}
+
+export function ColourField({ label, value, onCommit }: { label: string; value: string; onCommit: (colour: string) => string | null }) {
+  return (
+    <div className="flex items-end gap-1.5 [&>div]:flex-1">
+      <CommitField
+        label={label} value={value.toUpperCase()}
+        onCommit={(text) => {
+          const colour = parseColour(text);
+          return colour ? onCommit(colour) : 'Enter a colour, such as #B9B9B4 or 185, 185, 180.';
+        }}
+      />
+      <ColourWell label={`${label} picker`} value={value} onPick={onCommit} />
+    </div>
+  );
+}
+
+/** The system's colour chooser. The colour is applied once, when the chooser closes. */
+export function ColourWell({ label, value, onPick }: { label: string; value: string; onPick: (colour: string) => void }) {
+  const [draft, setDraft] = useState<string | null>(null);
+  const finish = () => {
+    if (draft && draft !== value) onPick(draft);
+    setDraft(null);
+  };
+  return <input type="color" aria-label={label} className="h-9 w-9 shrink-0 cursor-pointer rounded border border-control-line bg-paper p-1" value={draft ?? value} onChange={(event) => { setDraft(event.target.value); }} onBlur={finish} />;
+}
+
+/** A number between two limits. */
+export function NumberField({ label, value, from, to, whole = false, onCommit }: { label: string; value: number; from: number; to: number; whole?: boolean; onCommit: (value: number) => string | null }) {
+  return (
+    <CommitField
+      label={label} value={String(value)}
+      onCommit={(text) => {
+        const number = Number(text.replace('%', '').trim());
+        return text.trim() === '' || !(number >= from && number <= to) || (whole && !Number.isInteger(number)) ? `Enter a ${whole ? 'whole ' : ''}number from ${from} to ${to}.` : onCommit(number);
+      }}
+    />
   );
 }

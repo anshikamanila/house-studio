@@ -40,7 +40,7 @@ const oak = STARTERS[0] ?? paint('#ffffff');
 const tile = (change: Partial<Tiling> = {}): Tiling => ({ ...newTiling(oak.id, 'floor'), width: 597, height: 597, ...change });
 const tileFloor = (finish: Finish) => {
   act({ type: 'finish.set', floorId: FLOOR, surfaces: [{ on: 'floor', roomId: room() }], finish });
-  const surface = surfaceFor(floor(), { on: 'floor', roomId: room() });
+  const surface = surfaceFor(floor(), { on: 'floor', roomId: room() }, []);
   const layout = surface && layoutOf(floor(), surface);
   if (!surface || !layout) throw new Error('no layout');
   return { surface, layout };
@@ -78,7 +78,7 @@ describe('tiles on the floor of R1, 597 x 597 with 3 mm joints', () => {
   it('AT-804: stays centred when the room is resized', () => {
     tileFloor(tile());
     act({ type: 'wall.move', floorId: FLOOR, wallId: wallAt(5000, 2000), sideways: -600 }); // 600 further out
-    const surface = surfaceFor(floor(), { on: 'floor', roomId: room() });
+    const surface = surfaceFor(floor(), { on: 'floor', roomId: room() }, []);
     const layout = surface && layoutOf(floor(), surface);
     expect(surface?.area).toBeCloseTo(5400 * 3800, 3);
     // Across: 9 whole tiles take 5397, and a joint covers the 1.5 at each end. Up: 5 whole rows and 2 cut ones.
@@ -133,7 +133,7 @@ describe('walls', () => {
     act({ type: 'material.set', material: white });
     act({ type: 'opening.add', floorId: FLOOR, wallId, kind: 'window', offset: 1900, width: 1200, height: 1000, sill: 900 });
     act({ type: 'finish.set', floorId: FLOOR, surfaces: [{ on: 'wall', ...inside(wallId) }], finish: plainFinish(white.id) });
-    const surfaces = surfacesOf(floor());
+    const surfaces = surfacesOf(floor(), []);
     expect(surfaces).toHaveLength(1);
     expect((surfaces[0]?.area ?? 0) / 1e6).toBeCloseTo(11.76, 9);
     const wall = floor().walls[wallId];
@@ -143,7 +143,7 @@ describe('walls', () => {
     const wallId = wallAt(2500, 4000);
     act({ type: 'opening.add', floorId: FLOOR, wallId, kind: 'window', offset: 1900, width: 1200, height: 1000, sill: 900 });
     act({ type: 'finish.set', floorId: FLOOR, surfaces: [{ on: 'wall', ...inside(wallId) }], finish: { ...newTiling(oak.id, 'wall'), joint: { width: 0, colour: '#ffffff' } } });
-    const [surface] = surfacesOf(floor());
+    const [surface] = surfacesOf(floor(), []);
     const layout = surface && layoutOf(floor(), surface);
     const parts = layout?.pieces.flatMap((piece) => piece.parts) ?? [];
     expect((layout?.pieces.reduce((sum, piece) => sum + piece.area, 0) ?? 0) / 1e6).toBeCloseTo(11.76, 6);
@@ -155,7 +155,7 @@ describe('walls', () => {
     act({ type: 'finish.set', floorId: FLOOR, surfaces: [{ on: 'wall', ...face }], finish: plainFinish(oak.id) });
     act({ type: 'room.setCeiling', floorId: FLOOR, roomId: room(), height: 2400 });
     act({ type: 'band.add', floorId: FLOOR, faces: [face], bottom: 900, height: 600, finish: newTiling(oak.id, 'wall') });
-    const areas = surfacesOf(floor()).map((surface) => surface.area / 1e6).sort();
+    const areas = surfacesOf(floor(), []).map((surface) => surface.area / 1e6).sort();
     expect(areas[0]).toBeCloseTo(4.8 * 0.6, 9);
     expect(areas[1]).toBeCloseTo(4.8 * 1.8, 9);
   });
@@ -164,8 +164,8 @@ describe('walls', () => {
     const [left, right] = [wallAt(1000, 0), wallAt(3500, 0)];
     const outside = [left, right].map((wallId) => ({ wallId, side: deriveFloor(floor()).walls.get(wallId)?.leftRoom ? 'right' as const : 'left' as const }));
     act({ type: 'finish.set', floorId: FLOOR, surfaces: outside.map((face) => ({ on: 'wall', ...face })), finish: newTiling(oak.id, 'wall') });
-    expect(surfacesOf(floor())).toHaveLength(1);
-    expect(surfacesOf(floor())[0]?.area).toBeCloseTo(5200 * 2700, 3);
+    expect(surfacesOf(floor(), [])).toHaveLength(1);
+    expect(surfacesOf(floor(), [])[0]?.area).toBeCloseTo(5200 * 2700, 3);
     const [face] = outside;
     expect(face && wallRun(deriveFloor(floor()).walls, face.wallId, face.side)?.length).toBeCloseTo(5200, 6);
   });
