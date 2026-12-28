@@ -1,5 +1,6 @@
 import { EPS_LENGTH, MIN_WALL_LENGTH, deriveFloor, findWallConflict } from '@house/geometry';
 import type { OpeningId } from './ids.ts';
+import { finishesIn } from './finishes.ts';
 import type { Floor, Project } from './schema.ts';
 
 export interface Violation {
@@ -27,12 +28,18 @@ export function findViolations(project: Project): Violation[] {
     else if (gap < 0) add('The floors are not listed from lowest to highest.', floor.id, next.id);
   });
   checkKeys(project.assets, add);
+  checkKeys(project.materials, add);
+  for (const { id, assetId } of Object.values(project.materials)) {
+    if (assetId && !project.assets[assetId]) add('A material refers to a missing picture.', id, assetId);
+  }
   checkKeys(project.floors, add);
   for (const [, floor] of floors) {
     found.push(...floorViolations(floor));
     if (floor.underlay && !project.assets[floor.underlay.assetId]) {
       add('A floor-plan image refers to a missing file.', floor.id, floor.underlay.assetId);
     }
+    const missing = finishesIn(floor).materials.find((id) => !(id in project.materials));
+    if (missing) add('A finish refers to a missing material.', floor.id, missing); // rule 13
   }
   return found;
 }
@@ -74,7 +81,16 @@ function checkKeys(table: Record<string, { id: string }>, add: Add) {
 }
 
 function checkFloor(floor: Floor, add: Add) {
-  for (const table of [floor.vertices, floor.walls, floor.openings, floor.rooms]) checkKeys(table, add);
+  for (const table of [floor.vertices, floor.walls, floor.openings, floor.rooms, floor.groups]) checkKeys(table, add);
+
+  const grouped = new Set<string>();
+  for (const { id, members } of Object.values(floor.groups)) {
+    for (const member of members) {
+      if (!(member in floor.walls) && !(member in floor.openings)) add('A group refers to a missing item.', id, member); // rule 12
+      if (grouped.has(member)) add('An item is in two groups, or in one group twice.', id, member); // rule 12
+      grouped.add(member);
+    }
+  }
 
   const used = new Set<string>();
   const pairs = new Map<string, string>();
@@ -96,6 +112,16 @@ function checkFloor(floor: Floor, add: Add) {
   }
   for (const vertex of Object.values(floor.vertices)) {
     if (!used.has(vertex.id)) add('A corner is not used by any wall.', vertex.id); // rule 2
+  }
+
+  for (const wall of Object.values(floor.walls)) {
+    for (const face of [wall.left, wall.right]) {
+      const bands = [...face.bands].sort((a, b) => a.bottom - b.bottom);
+      bands.forEach((band, index) => {
+        const next = bands[index + 1];
+        if (next && next.bottom < band.bottom + band.height - EPS_LENGTH) add('Two strips on this wall would overlap.', wall.id); // rule 14
+      });
+    }
   }
 
   const byWall = new Map<string, { id: string; from: number; to: number }[]>();

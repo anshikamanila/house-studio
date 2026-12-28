@@ -1,8 +1,8 @@
 import * as fc from 'fast-check';
 import { expect } from 'vitest';
 import {
-  createProject, findViolations, readProject, redo, run, startHistory, undo,
-  type Command, type FloorId, type Project, type WallId,
+  copyFragment, createProject, findViolations, readProject, redo, run, startHistory, undo,
+  type Command, type Finish, type FloorId, type Project, type WallId,
 } from './index.ts';
 
 const FLOOR: FloorId = 'floor_1';
@@ -20,6 +20,8 @@ const onWall = (n: number, make: (wallId: WallId) => Command): Step => (project)
   const id = choose(floorOf(project)?.walls, n);
   return id ? make(id) : null;
 };
+
+const chooseWalls = (project: Project, picks: number[]) => [...new Set(picks.flatMap((n) => choose(floorOf(project)?.walls, n) ?? []))];
 
 const step: fc.Arbitrary<Step> = fc.oneof(
   { weight: 6, arbitrary: fc.tuple(point, point, fc.constantFrom(100, 200, 300)).map(([from, to, thickness]): Step => () => ({ type: 'walls.add', floorId: FLOOR, segments: [{ from, to }], thickness, height: 2700 })) },
@@ -48,9 +50,41 @@ const step: fc.Arbitrary<Step> = fc.oneof(
     const roomId = choose(floorOf(project)?.rooms, n);
     return roomId ? { type: 'room.rename', floorId: FLOOR, roomId, name: `Named ${n}` } : null;
   }) },
+  { weight: 3, arbitrary: fc.tuple(fc.array(pick, { minLength: 1, maxLength: 4 }), point, fc.constantFrom(0, 0, 90, 180, 37)).map(([picks, to, degrees]): Step => (project) => {
+    const wallIds = chooseWalls(project, picks);
+    return wallIds.length > 0 ? { type: 'walls.transform', floorId: FLOOR, wallIds, by: { x: to.x - 4000, y: to.y - 4000 }, angle: (degrees * Math.PI) / 180, about: { x: 4000, y: 4000 } } : null;
+  }) },
+  { weight: 2, arbitrary: fc.tuple(fc.array(pick, { minLength: 1, maxLength: 4 }), point).map(([picks, by]): Step => (project) => {
+    const floor = floorOf(project);
+    const fragment = floor && copyFragment(floor, chooseWalls(project, picks));
+    return fragment ? { type: 'fragment.add', floorId: FLOOR, fragment, by } : null;
+  }) },
+  { weight: 1, arbitrary: fc.tuple(fc.array(pick, { minLength: 2, maxLength: 4 }), fc.boolean()).map(([picks, together]): Step => (project) => {
+    const wallIds = chooseWalls(project, picks);
+    const openingId = choose(floorOf(project)?.openings, picks[0] ?? 0);
+    const members = [...wallIds, ...(openingId ? [openingId] : [])];
+    if (members.length < 2) return null;
+    if (together) return { type: 'group.add', floorId: FLOOR, name: 'Group', members };
+    return { type: 'batch', commands: [{ type: 'items.lock', floorId: FLOOR, ids: members.slice(0, 1), locked: true }, { type: 'project.rename', name: `House ${picks.length}` }] };
+  }) },
+  { weight: 1, arbitrary: pick.map((n) => onWall(n, (wallId) => ({ type: 'items.lock', floorId: FLOOR, ids: [wallId], locked: false }))) },
   { weight: 1, arbitrary: fc.tuple(fc.integer({ min: -2, max: 4 }), fc.constantFrom(null, 'outer' as const, 'all' as const)).map(([level, what]): Step => () => ({
     type: 'floor.add', name: `Level ${level}`, elevation: level * 3000, copy: what && { from: FLOOR, what },
   })) },
+  { weight: 3, arbitrary: fc.tuple(pick, fc.constantFrom('floor' as const, 'left' as const, 'right' as const, 'strip' as const, 'remove' as const), fc.integer({ min: 0, max: 5 })).map(([n, on, k]): Step => (project) => {
+    const materialId = `material_${k}` as const;
+    const add: Command = { type: 'material.set', material: { id: materialId, name: `Material ${k}`, category: 'paint', colour: '#ffffff', look: 'plain', assetId: null, repeat: { width: 100, height: 100 }, roughness: 1, metalness: 0 } };
+    const [roomId, wallId] = [choose(floorOf(project)?.rooms, n), choose(floorOf(project)?.walls, n)];
+    const finish = (origin: Extract<Finish, { kind: 'tiles' }>['origin']): Finish => ({ kind: 'tiles', materialId, width: 300, height: 300, joint: { width: 2, colour: '#000000' }, pattern: 'grid', rotation: 0, origin, sliverLimit: 100, sparePercent: 10, boxSize: null });
+    if (on === 'remove') return { type: 'material.remove', materialId };
+    if (on === 'floor') {
+      const from = roomId && floorOf(project)?.rooms[roomId]?.boundary[0];
+      return from ? { type: 'batch', commands: [add, { type: 'finish.set', floorId: FLOOR, surfaces: [{ on, roomId }], finish: finish({ at: 'wall', wallId: from }) }] } : null;
+    }
+    if (!wallId) return null;
+    if (on === 'strip') return { type: 'batch', commands: [add, { type: 'band.add', floorId: FLOOR, faces: [{ wallId, side: 'left' }], bottom: k * 400, height: 400, finish: finish({ at: 'surface', x: 'left', y: 'bottom' }) }] };
+    return { type: 'batch', commands: [add, { type: 'finish.set', floorId: FLOOR, surfaces: [{ on: 'wall', wallId, side: on }], finish: { kind: 'material', materialId, rotation: 0 } }] };
+  }) },
   { weight: 1, arbitrary: fc.tuple(pick, fc.integer({ min: -2, max: 4 }), fc.boolean()).map(([n, level, remove]): Step => (project) => {
     const others = project.floorOrder.filter((id) => id !== FLOOR);
     const floorId = others[n % Math.max(1, others.length)];

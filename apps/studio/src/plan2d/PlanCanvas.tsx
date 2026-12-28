@@ -4,33 +4,38 @@ import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import { Layer, Shape, Stage } from 'react-konva';
 import { useStore } from 'zustand';
 import { useTheme } from '../app/theme.ts';
+import { isMac } from '../editing/shortcut.ts';
+import { usePhotos } from '../materials/textures.ts';
 import { preferences } from '../state/preferences.ts';
 import { drawOverlay, drawPlan, readColours, type Scene } from './draw.ts';
 import { describePlan, floorBelow, type Editor, type Tool } from './editor.ts';
 
+const OVER = { number: 'text', move: 'move', turn: 'grab' };
+const heldKeys = (event: React.PointerEvent) => ({ shift: event.shiftKey, alt: event.altKey, mod: event.metaKey || event.ctrlKey });
 const CURSOR: Record<Tool, string> = {
-  select: 'default', wall: 'crosshair', room: 'crosshair', door: 'crosshair', window: 'crosshair', calibrate: 'crosshair',
+  select: 'default', wall: 'crosshair', room: 'crosshair', door: 'crosshair', window: 'crosshair', measure: 'crosshair', tiles: 'pointer', paint: 'pointer', calibrate: 'crosshair',
 };
 
 /** Shows the plan and passes raw input to the editor. Konva only draws; it receives no events. */
 export function PlanCanvas({ editor, project, floor, image }: { editor: Editor; project: Project; floor: Floor; image: ImageBitmap | null }) {
   const box = useRef<HTMLDivElement>(null);
   const state = useStore(editor.store);
-  const { grid, dimensions, below: showBelow } = useStore(preferences);
+  const { grid, dimensions, finishes, below: showBelow, show } = useStore(preferences);
   const below = showBelow ? floorBelow(project, floor.id) : null;
   const theme = useTheme((each) => each.theme);
   const [panning, setPanning] = useState(false);
   const spaceHeld = useRef(false);
   const last = useRef<{ x: number; y: number } | null>(null);
   const fontReady = useFontReady();
+  const photos = usePhotos((each) => each.canvases);
 
   // eslint-disable-next-line react-hooks/exhaustive-deps -- colours are read from the page, which changes with the theme
   const colours = useMemo(() => readColours(), [theme]);
   const { view, size } = state;
   const scene = useMemo<Scene>(
-    () => ({ project, floor, below, view, size, colours, image, grid, dimensions }),
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- text must be redrawn once its font has loaded
-    [project, floor, below, view, size, colours, image, grid, dimensions, fontReady],
+    () => ({ project, floor, below, view, size, colours, image, grid, dimensions, finishes, show }),
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- drawn again once a font or a picture has loaded
+    [project, floor, below, view, size, colours, image, grid, dimensions, finishes, show, fontReady, photos],
   );
 
   useEffect(() => {
@@ -49,7 +54,7 @@ export function PlanCanvas({ editor, project, floor, image }: { editor: Editor; 
     element.addEventListener('wheel', onWheel, { passive: false });
     const onSpace = (event: KeyboardEvent) => {
       if (event.code !== 'Space') return;
-      if (event.type === 'keydown' && event.target instanceof Element && event.target.closest('input, select, button, a, summary, dialog')) return;
+      if (event.type === 'keydown' && event.target instanceof Element && event.target.closest('input, select, button, a, summary, dialog, [role=menu]')) return;
       spaceHeld.current = event.type === 'keydown';
       if (spaceHeld.current) event.preventDefault();
     };
@@ -75,9 +80,10 @@ export function PlanCanvas({ editor, project, floor, image }: { editor: Editor; 
       aria-label={`${floor.name} plan: ${describePlan(floor)}`}
       data-testid="plan"
       className="absolute inset-0 touch-none overflow-hidden bg-paper select-none"
-      style={{ cursor: panning ? 'grabbing' : editor.readOnly ? 'grab' : CURSOR[state.tool] }}
+      style={{ cursor: panning ? 'grabbing' : editor.readOnly ? 'grab' : state.over && state.tool === 'select' ? OVER[state.over] : CURSOR[state.tool] }}
       onPointerDown={(event) => {
-        if (event.button > 1) return;
+        // On a Mac, Ctrl and a click opens the menu.
+        if (event.button > 1 || (isMac && event.ctrlKey)) return;
         if (document.activeElement instanceof HTMLElement) document.activeElement.blur(); // applies a value being typed
         event.currentTarget.setPointerCapture(event.pointerId);
         const at = position(event);
@@ -86,7 +92,7 @@ export function PlanCanvas({ editor, project, floor, image }: { editor: Editor; 
           last.current = at;
           setPanning(true);
         } else {
-          editor.pointerDown(at);
+          editor.pointerDown(at, heldKeys(event));
         }
       }}
       onPointerMove={(event) => {
@@ -95,7 +101,7 @@ export function PlanCanvas({ editor, project, floor, image }: { editor: Editor; 
           editor.panBy(at.x - last.current.x, at.y - last.current.y);
           last.current = at;
         } else {
-          editor.pointerMove(at);
+          editor.pointerMove(at, heldKeys(event));
         }
       }}
       onPointerUp={(event) => {
@@ -103,13 +109,20 @@ export function PlanCanvas({ editor, project, floor, image }: { editor: Editor; 
           last.current = null;
           setPanning(false);
         } else if (event.button === 0) {
-          editor.pointerUp(position(event));
+          editor.pointerUp(position(event), heldKeys(event));
         }
       }}
       onPointerCancel={() => {
         last.current = null;
         setPanning(false);
         editor.cancel();
+      }}
+      onDoubleClick={() => { if (!editor.readOnly) editor.doubleClick(); }}
+      onContextMenu={(event) => {
+        event.preventDefault();
+        if (editor.readOnly) return;
+        const { left, top } = event.currentTarget.getBoundingClientRect();
+        editor.openMenu({ x: event.clientX - left, y: event.clientY - top });
       }}
       onPointerLeave={() => { editor.pointerLeave(); }}
     >

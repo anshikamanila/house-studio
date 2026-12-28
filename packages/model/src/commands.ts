@@ -1,18 +1,21 @@
 import { MAX_COORDINATE, calibrate, distance, roundToStore } from '@house/geometry';
-import { original, type Draft } from 'immer';
+import { current, type Draft } from 'immer';
 import { z } from 'zod';
-import { floorId, openingId, roomId, vertexId, wallId, type FloorId, type OpeningId } from './ids.ts';
+import { addFragment, fragmentSchema } from './fragment.ts';
+import { applyFinish, bandIn, changedBand, checkOrigins, faceRef, materialUsed, surfaceRef, turnFinishes } from './finishes.ts';
+import { bandId, floorId, groupId, materialId, openingId, roomId, vertexId, wallId, type BandId, type FloorId, type GroupId, type OpeningId, type WallId } from './ids.ts';
 import { readProject } from './read.ts';
 import { Refusal } from './refusal.ts';
-import { MAX_NAME_LENGTH, assetSchema, displayUnitSchema, type Floor, type Project } from './schema.ts';
-import { addWall, copyWalls, deleteWall, getWall, joinAt, moveVertex, moveWall, setWallLength, type EditContext } from './topology.ts';
+import { MAX_NAME_LENGTH, assetSchema, displayUnitSchema, finishSchema, materialSchema, type Floor, type Project } from './schema.ts';
+import { addWall, copyWalls, deleteWall, getWall, joinAt, moveVertex, moveWall, setWallLength, transformWalls, type EditContext } from './topology.ts';
 
 const point = z.strictObject({ x: z.number(), y: z.number() });
 const command = <T extends string, S extends z.ZodRawShape>(type: T, shape: S) => z.strictObject({ type: z.literal(type), ...shape });
 const onFloor = <T extends string, S extends z.ZodRawShape>(type: T, shape: S) => z.strictObject({ type: z.literal(type), floorId, ...shape });
 
-/** Commands are plain data. This schema is also the check applied to untrusted callers. */
-export const commandSchema = z.discriminatedUnion('type', [
+const memberId = z.union([wallId, openingId]);
+
+const singleCommandSchema = z.discriminatedUnion('type', [
   command('project.rename', { name: z.string() }),
   command('project.setDisplayUnit', { unit: displayUnitSchema }),
   command('project.setDefaults', {
@@ -23,9 +26,19 @@ export const commandSchema = z.discriminatedUnion('type', [
   command('floor.add', {
     name: z.string(), elevation: z.number(), copy: z.strictObject({ from: floorId, what: z.enum(['outer', 'all']) }).nullable(),
   }),
+  /** Adds a material to the project, or replaces the one with the same ID everywhere it is used. */
+  command('material.set', { material: materialSchema, asset: assetSchema.optional() }),
+  command('material.remove', { materialId }),
   onFloor('floor.delete', {}),
   onFloor('floor.rename', { name: z.string() }),
   onFloor('floor.setElevation', { elevation: z.number() }),
+  onFloor('floor.setCeiling', { height: z.number() }),
+  onFloor('room.setCeiling', { roomId, height: z.number().nullable() }),
+  /** Null removes the finish. */
+  onFloor('finish.set', { surfaces: z.array(surfaceRef).min(1), finish: finishSchema.nullable() }),
+  onFloor('band.add', { faces: z.array(faceRef).min(1), bottom: z.number(), height: z.number(), finish: finishSchema }),
+  onFloor('band.update', { face: faceRef, bandId, bottom: z.number().optional(), height: z.number().optional() }),
+  onFloor('band.remove', { face: faceRef, bandId }),
   onFloor('walls.add', {
     segments: z.array(z.strictObject({ from: point, to: point })).min(1), thickness: z.number(), height: z.number(),
   }),
@@ -39,6 +52,7 @@ export const commandSchema = z.discriminatedUnion('type', [
   onFloor('vertex.join', { vertexId }),
   onFloor('opening.add', {
     wallId, kind: z.enum(['door', 'window']), offset: z.number(), width: z.number(), height: z.number(), sill: z.number(),
+    hinge: z.enum(['start', 'end']).optional(), swingSide: z.enum(['left', 'right']).optional(), materialId: materialId.nullable().optional(),
   }),
   onFloor('opening.update', {
     openingId, offset: z.number().optional(), width: z.number().optional(), height: z.number().optional(), sill: z.number().optional(),
@@ -52,6 +66,21 @@ export const commandSchema = z.discriminatedUnion('type', [
   }),
   onFloor('image.calibrate', { first: point, second: point, distance: z.number() }),
   onFloor('image.remove', {}),
+  /** Moves by `by` after turning by `angle` radians around `about`. */
+  onFloor('walls.transform', { wallIds: z.array(wallId).min(1), by: point, angle: z.number(), about: point }),
+  onFloor('fragment.add', { fragment: fragmentSchema, by: point }),
+  onFloor('items.lock', { ids: z.array(memberId).min(1), locked: z.boolean() }),
+  onFloor('group.add', { name: z.string(), members: z.array(memberId).min(2) }),
+  onFloor('group.rename', { groupId, name: z.string() }),
+  onFloor('group.remove', { groupId }),
+]);
+export type SingleCommand = z.infer<typeof singleCommandSchema>;
+
+/** Commands are plain data. This schema is also the check applied to untrusted callers. */
+export const commandSchema = z.discriminatedUnion('type', [
+  ...singleCommandSchema.options,
+  /** Several commands as one step. All of them apply, or none do. Rules are checked once, at the end. */
+  command('batch', { commands: z.array(singleCommandSchema).min(1) }),
 ]);
 export type Command = z.infer<typeof commandSchema>;
 
@@ -60,6 +89,9 @@ export const MIN_CALIBRATION_PIXELS = 20;
 /** Changes the draft, or throws a Refusal. Results are rounded here; checks run afterwards in execute. */
 export function applyCommand(draft: Draft<Project>, command: Command, ctx: EditContext): void {
   switch (command.type) {
+    case 'batch':
+      for (const each of command.commands) applyCommand(draft, each, ctx);
+      return;
     case 'project.rename':
       draft.name = goodName(command.name);
       return;
@@ -74,12 +106,27 @@ export function applyCommand(draft: Draft<Project>, command: Command, ctx: EditC
     case 'project.restore':
       restore(draft, command.document);
       return;
+    case 'material.set': {
+      const { material, asset } = command;
+      if ((material.look === 'photo') !== (material.assetId !== null)) throw new Refusal('invalid-value', 'A picture material needs its picture.');
+      if (asset) draft.assets[asset.id] = asset;
+      draft.materials[material.id] = { ...material, name: goodName(material.name) };
+      dropUnusedAssets(draft);
+      return;
+    }
+    case 'material.remove': {
+      if (!draft.materials[command.materialId]) throw new Refusal('not-found', 'That material no longer exists.', [command.materialId]);
+      if (materialUsed(current(draft), command.materialId)) throw new Refusal('blocked', 'This material is in use. Choose another finish where it is used, then remove it.', [command.materialId]);
+      Reflect.deleteProperty(draft.materials, command.materialId);
+      dropUnusedAssets(draft);
+      return;
+    }
     case 'floor.add': {
       const id: FloorId = `floor_${ctx.unique()}`;
-      const floor: Floor = { id, name: goodName(command.name), elevation: goodLevel(command.elevation), vertices: {}, walls: {}, openings: {}, rooms: {}, underlay: null };
+      const floor: Floor = { id, name: goodName(command.name), elevation: goodLevel(command.elevation), ceilingHeight: command.copy ? draft.floors[command.copy.from]?.ceilingHeight ?? draft.settings.defaultWallHeight : draft.settings.defaultWallHeight, vertices: {}, walls: {}, openings: {}, rooms: {}, groups: {}, underlay: null };
       if (command.copy) {
         const held = draft.floors[command.copy.from];
-        const source = held && original(held);
+        const source = held && current(held);
         if (!source) throw new Refusal('not-found', 'The floor to copy no longer exists.', [command.copy.from]);
         copyWalls(ctx, source, floor, command.copy.what);
       }
@@ -93,7 +140,7 @@ export function applyCommand(draft: Draft<Project>, command: Command, ctx: EditC
   }
 }
 
-function applyToFloor(draft: Draft<Project>, command: Extract<Command, { floorId: unknown }>, ctx: EditContext): void {
+function applyToFloor(draft: Draft<Project>, command: Extract<SingleCommand, { floorId: unknown }>, ctx: EditContext): void {
   const floor = draft.floors[command.floorId];
   if (!floor) throw new Refusal('not-found', 'That floor no longer exists.', [command.floorId]);
 
@@ -112,13 +159,45 @@ function applyToFloor(draft: Draft<Project>, command: Extract<Command, { floorId
       dropUnusedAssets(draft);
       return;
 
+    case 'floor.setCeiling':
+      floor.ceilingHeight = goodSize(command.height);
+      return;
+    case 'room.setCeiling': {
+      const room = floor.rooms[command.roomId];
+      if (!room) throw new Refusal('not-found', 'That room no longer exists.', [command.roomId]);
+      room.ceilingHeight = command.height === null ? null : goodSize(command.height);
+      return;
+    }
+    case 'finish.set':
+      for (const surface of command.surfaces) applyFinish(floor, surface, command.finish);
+      checkOrigins(floor, command.finish);
+      return;
+    case 'band.add':
+      for (const face of command.faces) {
+        const id: BandId = `band_${ctx.unique()}`;
+        bandIn(floor, face).push({ id, bottom: goodDistance(command.bottom), height: goodSize(command.height), finish: command.finish });
+      }
+      return;
+    case 'band.update': {
+      const band = changedBand(floor, command.face, command.bandId);
+      if (command.bottom !== undefined) band.bottom = goodDistance(command.bottom);
+      if (command.height !== undefined) band.height = goodSize(command.height);
+      return;
+    }
+    case 'band.remove': {
+      const band = changedBand(floor, command.face, command.bandId);
+      const list = bandIn(floor, command.face);
+      list.splice(list.indexOf(band), 1);
+      return;
+    }
+
     case 'walls.add': {
       const [thickness, height] = [goodSize(command.thickness), goodSize(command.height)];
       let added = 0;
       for (const { from, to } of command.segments) {
         goodPoint(from);
         goodPoint(to);
-        added += addWall(ctx, floor, from, to, thickness, height);
+        added += addWall(ctx, floor, from, to, thickness, height).length;
       }
       if (added === 0) throw new Refusal('blocked', 'There is already a wall here.');
       return;
@@ -150,9 +229,9 @@ function applyToFloor(draft: Draft<Project>, command: Extract<Command, { floorId
       const id: OpeningId = `opening_${ctx.unique()}`;
       const base = {
         id, wallId: command.wallId, offset: goodDistance(command.offset), width: goodSize(command.width),
-        height: goodSize(command.height), sill: goodDistance(command.sill),
+        height: goodSize(command.height), sill: goodDistance(command.sill), locked: false, materialId: command.materialId ?? null,
       };
-      floor.openings[id] = command.kind === 'door' ? { ...base, kind: 'door', hinge: 'start', swingSide: 'left' } : { ...base, kind: 'window' };
+      floor.openings[id] = command.kind === 'door' ? { ...base, kind: 'door', hinge: command.hinge ?? 'start', swingSide: command.swingSide ?? 'left' } : { ...base, kind: 'window' };
       return;
     }
     case 'opening.update': {
@@ -179,6 +258,40 @@ function applyToFloor(draft: Draft<Project>, command: Extract<Command, { floorId
       room.name = goodName(command.name);
       return;
     }
+
+    case 'walls.transform':
+      goodPoint(command.by);
+      transformWalls(ctx, floor, command.wallIds, command.by, command.angle, goodPoint(command.about));
+      turnFinishes(floor, command.wallIds, command.angle);
+      return;
+    case 'fragment.add':
+      for (const { from, to } of command.fragment.walls) [from, to].forEach((each) => goodPoint({ x: each.x + command.by.x, y: each.y + command.by.y }));
+      addFragment(ctx, floor, command.fragment, command.by);
+      return;
+    case 'items.lock':
+      for (const id of command.ids) item(floor, id).locked = command.locked;
+      return;
+    case 'group.add': {
+      const members = [...new Set(command.members)];
+      if (members.length < 2) throw new Refusal('invalid-value', 'A group needs at least two items.');
+      for (const id of members) item(floor, id);
+      const chosen = new Set<string>(members);
+      // An item is in one group at most, so it leaves its old one.
+      for (const group of Object.values(floor.groups)) group.members = group.members.filter((id) => !chosen.has(id));
+      const id: GroupId = `group_${ctx.unique()}`;
+      floor.groups[id] = { id, name: goodName(command.name), members };
+      return;
+    }
+    case 'group.rename': {
+      const group = floor.groups[command.groupId];
+      if (!group) throw new Refusal('not-found', 'That group no longer exists.', [command.groupId]);
+      group.name = goodName(command.name);
+      return;
+    }
+    case 'group.remove':
+      if (!floor.groups[command.groupId]) throw new Refusal('not-found', 'That group no longer exists.', [command.groupId]);
+      Reflect.deleteProperty(floor.groups, command.groupId);
+      return;
 
     case 'image.set':
       draft.assets[command.asset.id] = command.asset;
@@ -215,8 +328,25 @@ function applyToFloor(draft: Draft<Project>, command: Extract<Command, { floorId
   }
 }
 
+function item(floor: Draft<Floor>, id: z.infer<typeof memberId>) {
+  const found = floor.walls[id as WallId] ?? floor.openings[id as OpeningId];
+  if (!found) throw new Refusal('not-found', 'That item no longer exists.', [id]);
+  return found;
+}
+
+/** Keeps groups to items that exist. Pieces of a divided wall stay in its group, and a group of one is no group. */
+export function tidyGroups(floor: Draft<Floor>, lineage: ReadonlyMap<string, string>) {
+  for (const group of Object.values(floor.groups)) {
+    const members = new Set(group.members);
+    for (const [id, parent] of lineage) if (members.has(parent as WallId) || members.has(id as WallId)) members.add(id as WallId).add(parent as WallId);
+    const kept = [...members].filter((id) => id in floor.walls || id in floor.openings);
+    if (kept.length < 2) Reflect.deleteProperty(floor.groups, group.id);
+    else if (kept.length !== group.members.length || kept.some((id, index) => id !== group.members[index])) group.members = kept;
+  }
+}
+
 function dropUnusedAssets(draft: Draft<Project>) {
-  const used = new Set(Object.values(draft.floors).map((floor) => floor.underlay?.assetId));
+  const used = new Set([...Object.values(draft.floors).map((floor) => floor.underlay?.assetId), ...Object.values(draft.materials).map((material) => material.assetId)]);
   for (const asset of Object.values(draft.assets)) {
     if (!used.has(asset.id)) Reflect.deleteProperty(draft.assets, asset.id);
   }
@@ -227,8 +357,8 @@ function restore(draft: Draft<Project>, document: unknown) {
   const read = readProject(document);
   if (read.status === 'newer-version') throw new Refusal('blocked', 'This version was saved by a newer House Studio.');
   if (read.status === 'corrupt') throw new Refusal('blocked', `This version is damaged and cannot be restored: ${read.reason}`);
-  const { settings, floorOrder, floors, assets } = read.project;
-  Object.assign(draft, { settings, floorOrder, floors, assets });
+  const { settings, floorOrder, floors, assets, materials } = read.project;
+  Object.assign(draft, { settings, floorOrder, floors, assets, materials });
 }
 
 /** Keeps the order that everything else relies on: lowest floor first. */

@@ -195,13 +195,13 @@ describe('snapping', () => {
 
 describe('hit testing', () => {
   const floor = plan(R2, [{ id: 'd', wallId: 'w0', offset: 500, width: 900 }]);
-  const hit = (x: number, y: number) => hitTest(floor, deriveFloor(floor), { x, y }, 20);
+  const hit = (x: number, y: number) => hitTest(floor, deriveFloor(floor), { x, y }, 20)[0];
   it('finds the smallest thing under the pointer', () => {
     expect(hit(5, 5)).toMatchObject({ kind: 'vertex' });
     expect(hit(900, 60)).toEqual({ kind: 'opening', id: 'd' });
     expect(hit(2000, 60)).toEqual({ kind: 'wall', id: 'w0' });
     expect(hit(1500, 2000)).toMatchObject({ kind: 'room' });
-    expect(hit(-500, 2000)).toBeNull();
+    expect(hit(-500, 2000)).toBeUndefined();
   });
 });
 
@@ -243,7 +243,7 @@ describe('room label position', () => {
     // The widest circle in R3's net shape has a radius over 1400: half the height of its lower arm.
     const inL = deriveFloor(plan(R3)).rooms[0]?.label ?? { x: 0, y: 0 };
     expect(Math.min(inL.x - 100, inL.y - 100)).toBeGreaterThan(1350);
-    expect(hitTest(plan(R3), deriveFloor(plan(R3)), inL, 10)?.kind).toBe('room');
+    expect(hitTest(plan(R3), deriveFloor(plan(R3)), inL, 10)[0]?.kind).toBe('room');
     const aroundHole = deriveFloor(plan(R4)).rooms[0]?.label ?? { x: 4000, y: 4000 };
     expect(Math.max(Math.abs(aroundHole.x - 4000), Math.abs(aroundHole.y - 4000))).toBeGreaterThan(2000);
   });

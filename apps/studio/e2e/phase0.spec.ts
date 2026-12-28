@@ -1,6 +1,6 @@
 import { readFile } from 'node:fs/promises';
 import { expect, test, type Page } from '@playwright/test';
-import { createProject, row, saved, setField, status } from './helpers.ts';
+import { createProject, row, saved, setField, status, units } from './helpers.ts';
 
 /** Changes the stored record directly, as damage or another app version would. */
 async function changeStored(page: Page, change: Record<string, unknown>) {
@@ -81,7 +81,7 @@ test('AT-005: changes autosave, and units change the display but not the value',
   await createProject(page, 'Autosave');
   await setField(page, /^Floor level/, '2.85 m');
   await expect(page.getByLabel(/^Floor level/)).toHaveValue('2850');
-  await page.getByLabel('Show lengths in').selectOption('m');
+  await units(page, 'Metres');
   await expect(page.getByLabel('Floor level (m)')).toHaveValue('2.85');
   await saved(page);
   await page.reload();

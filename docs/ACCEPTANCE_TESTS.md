@@ -228,7 +228,7 @@ Run for every element type the phase adds, in every view that exists and applies
 | AT-702 | Split a painted wall; rename and resize a room with a floor finish | Finish kept | U |
 | AT-703 | HEX `#1560CC` | RGB 21, 96, 204, and back | U |
 | AT-704 | 600 mm texture on a 4800 face | Repeats 8 times in elevation and 3D; unchanged when the wall moves | U |
-| AT-705 | Turn wood grain; change roughness and transparency | Visible in 3D; kept after reload | B |
+| AT-705 | Turn wood grain; change roughness (transparency waits; see the roadmap log) | Visible in 3D; kept after reload | B |
 | AT-706 | Delete a personal material that a project uses | The project still shows it | U, B |
 | AT-707 | No licensed colour library installed | Pantone is not offered anywhere | B |
 | AT-708 | Apply one colour to a mixed selection | Only the colour changes | U, B |

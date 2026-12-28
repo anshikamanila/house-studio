@@ -19,6 +19,7 @@ export async function setField(page: Page, label: string | RegExp, value: string
   await field.press('Enter');
 }
 
+export const units = (page: Page, name: string) => page.getByRole('group', { name: 'Units' }).getByRole('button', { name, exact: true }).click();
 
 export const plan = (page: Page) => page.getByTestId('plan');
 export const summary = (page: Page) => page.getByTestId('summary');

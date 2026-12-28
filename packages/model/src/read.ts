@@ -6,8 +6,32 @@ type Document = Record<string, unknown>;
 /** Upgrades a document from the version it is listed under to the next one. */
 export type Migrations = Partial<Record<number, (document: Document) => Document>>;
 
-/** Version 1 is the first schema, so there is nothing to upgrade yet. */
-const migrations: Migrations = {};
+const migrations: Migrations = {
+  /** Version 2 added locks and groups. */
+  1: (document) => {
+    for (const floor of Object.values(document.floors as Record<string, Document>)) {
+      for (const table of [floor.walls, floor.openings] as Record<string, Document>[]) {
+        for (const entity of Object.values(table)) entity.locked = false;
+      }
+      floor.groups = {};
+    }
+    return document;
+  },
+  /** Version 3 added materials, finishes and ceiling heights. */
+  2: (document) => {
+    const bare = () => ({ finish: null, bands: [] });
+    const standard = (document.settings as { defaultWallHeight: number }).defaultWallHeight;
+    for (const floor of Object.values(document.floors as Record<string, Document>)) {
+      const walls = Object.values(floor.walls as Record<string, Document>);
+      // Until now the height of a room was the height of its walls.
+      floor.ceilingHeight = walls.length > 0 ? Math.max(...walls.map((wall) => wall.height as number)) : standard;
+      for (const wall of walls) Object.assign(wall, { left: bare(), right: bare() });
+      for (const opening of Object.values(floor.openings as Record<string, Document>)) opening.materialId = null;
+      for (const room of Object.values(floor.rooms as Record<string, Document>)) Object.assign(room, { floorFinish: null, ceilingFinish: null, ceilingHeight: null });
+    }
+    return { ...document, materials: {} };
+  },
+};
 
 export type ReadResult =
   | { status: 'ok'; project: Project }

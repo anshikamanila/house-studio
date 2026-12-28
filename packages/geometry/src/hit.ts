@@ -7,21 +7,27 @@ export type Hit =
   | { kind: 'vertex' | 'opening' | 'wall'; id: string }
   | { kind: 'room'; boundary: string[] };
 
-/** What is under a point. Small things win over large ones. */
-export function hitTest(floor: FloorShape, derived: DerivedFloor, point: Point, tolerance: number): Hit | null {
+/** Everything under a point, in the order a click should choose it. Small things come before large ones. */
+export function hitTest(floor: FloorShape, derived: DerivedFloor, point: Point, tolerance: number): Hit[] {
+  const hits: Hit[] = [];
   const vertex = nearest(Object.values(floor.vertices), (each) => distance(each, point), tolerance);
-  if (vertex) return { kind: 'vertex', id: vertex.id };
+  if (vertex) hits.push({ kind: 'vertex', id: vertex.id });
 
   for (const opening of derived.openings.values()) {
     const { wall, offset, width } = opening;
     const u = dot(subtract(point, wall.start), wall.direction);
     const { gap } = nearestOnSegment(point, wall.start, wall.end);
-    if (u >= offset && u <= offset + width && gap <= Math.max(wall.thickness / 2, tolerance)) return { kind: 'opening', id: opening.id };
+    if (u >= offset && u <= offset + width && gap <= Math.max(wall.thickness / 2, tolerance)) hits.push({ kind: 'opening', id: opening.id });
   }
 
   const wall = nearest([...derived.walls.values()], (each) => nearestOnSegment(point, each.start, each.end).gap - each.thickness / 2, tolerance / 2);
-  if (wall) return { kind: 'wall', id: wall.id };
+  if (wall) hits.push({ kind: 'wall', id: wall.id });
+  // Where walls meet, their bodies overlap.
+  for (const other of derived.walls.values()) {
+    if (other !== wall && nearestOnSegment(point, other.start, other.end).gap <= other.thickness / 2) hits.push({ kind: 'wall', id: other.id });
+  }
 
   const room = derived.rooms.findLast((each) => insideRings(point, each.tooNarrow ? [each.centreline] : each.net));
-  return room ? { kind: 'room', boundary: room.boundary } : null;
+  if (room) hits.push({ kind: 'room', boundary: room.boundary });
+  return hits;
 }

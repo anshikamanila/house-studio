@@ -113,6 +113,13 @@ One shared test suite checks this list for every type.
 
 Only walls, rooms, doors, windows and the plan image exist at this point, so the filters list only those. Layers wait for Phase 9, when there are objects to put in them.
 
+How it was built:
+
+- Moving or copying walls uses two new commands, `walls.transform` and `fragment.add`. Both join what lands together, as drawing does. Everything else is a batch of existing commands.
+- Groups are flat, not nested. See DATA_MODEL 9.4.
+- The selection toolbar sits at the top of the plan, not beside the item, so it never covers what is being edited.
+- A room is moved with the handle above it, because dragging inside a room draws a selection box (decision D8).
+
 ### Phase 4: 3D editor
 
 | Step | Priority | Deliverable |
@@ -133,6 +140,8 @@ Only walls, rooms, doors, windows and the plan image exist at this point, so the
 | 5.4 | 2 | Step between the walls of a room; switch wall side |
 
 ### Phase 6: Architectural elements
+
+Not started. The user asked for tiles, so Phases 7 and 8 were built first. They did not need anything from this phase.
 
 | Step | Priority | Deliverable |
 | --- | --- | --- |
@@ -234,6 +243,8 @@ PDF to scale, PNG and CSV export; accessibility audit; performance pass; Firefox
 | 2026-12-27 | 0 | Project model, commands, undo/redo, local storage, dashboard, project page with autosave, conflict handling, light and dark modes. AT-001 to AT-014 pass; browser tests pass in Chromium and WebKit | See below |
 | 2026-12-27 | 1 | Walls, rooms, doors and windows drawn, edited and measured on a 2D canvas; typed dimensions, snapping, undo; image import with scale calibration; sample project, backup files, dashboard thumbnails. AT-101 to AT-166 pass; browser tests pass in Chromium and WebKit | See below |
 | 2026-12-28 | 2 | Several floors with levels, copying, and an outline of the floor below; named versions with preview, restore and delete; backups include versions. AT-200 to AT-215 pass; browser tests pass in Chromium and WebKit | See below |
+| 2026-12-28 | 3 | Feet and inches; rooms from typed sizes or a list of walls; positions and distances by typing; dimensions edited on the plan; selecting, moving, turning, copying, grouping, locking, aligning and deleting several items; menu, toolbar and shortcuts; measuring, snap distance, show and select filters. AT-300 to AT-335 pass; browser tests pass in Chromium and WebKit | See below |
+| 2026-12-28 | 4, 5, 7, 8 | 3D editor with split view, dragging, near walls hidden and a walkthrough; straight-on wall view with typed and dragged windows and doors; paint, wood, stone and picture materials on floors, ceilings and each side of a wall; tiled strips; real tile layouts with cuts, spare and boxes; quantities list with CSV. A visible unit switch, and typed values above information in the panel. Schema version 3. Browser tests pass in Chromium and WebKit | See below |
 | 2026-12-28 | Planning | Phases 3 to 13 revised to include the user's additions; data model, architecture, requirements and acceptance criteria extended | Not built yet |
 
 ### Phase 0 limitations
@@ -288,3 +299,63 @@ The palette is now Clean neutral, chosen by the user from four options shown on 
 With two floors of 312 walls and 100 doors each, and the floor below shown, dragging, zooming and panning stay at 60 frames per second (95th percentile 16.8 ms, headless Chromium).
 
 Known test problem: on macOS, WebKit browser tests sometimes fail because a simulated mouse event reaches the page at the wrong position. A recorded case arrived about 1,490 pixels to the left of where the test aimed, and the app handled it correctly as a click outside a menu. Run a failed WebKit test again before looking for a fault in the app. No automatic retries are set, so these failures stay visible.
+
+### Phase 3 measurements (AT-335)
+
+Dragging 512 selected items (312 walls and 200 doors), on the development Mac:
+
+| Measure | Result | Target |
+| --- | --- | --- |
+| Working out one step of the drag (`tests/tools/measure-move.ts`) | median 3.5 ms, 95th percentile 5.0 ms | |
+| All script work in one frame, production build, headless Chromium | median 8.9 ms, 95th percentile 9.9 ms | under 16.7 ms |
+| From release to the next drawn frame | 28 ms | under 100 ms |
+
+The browser's own painting is not in the second row. Time between frames could not be used as evidence on this day: it varied up to 20 ms at the 95th percentile even when the pointer only hovered. During the drag it was 21 ms.
+
+During a drag the plan is drawn first and the property panel follows as time allows.
+
+### Phase 3 limitations
+
+- Groups cannot be nested, and rooms cannot be locked directly. Locking the walls around a room has the same effect.
+- A wall that is joined to others moves only sideways. To move it freely, select the walls joined to it as well.
+- Copy and paste works within one open project, not between projects or browser tabs.
+- A position measured from a wall, corner or room is worked out once. It does not follow if the other item moves later (decision D7).
+- The number on a dimension line keeps end A of the wall in place. The property panel offers the choice of end.
+- Inches are shown to the nearest 1/16. Fields mark a rounded value with ≈; numbers on the plan are rounded without a mark.
+- Resizing several items together by dragging a corner of their box is not offered. Sizes of several items are changed by typing.
+- Undo history is still lost when a project is closed, and Firefox is still not covered by automated tests.
+
+### Phase 4 measurements (AT-407)
+
+312 walls and 100 doors, turning the camera, production build at 1440 x 900 on the development Mac (`tests/tools/measure-3d.ts`):
+
+| Measure | Result | Target |
+| --- | --- | --- |
+| Chromium window on the graphics chip (Apple M4) | median 16.7 ms, 95th percentile 16.9 ms | 60 frames per second |
+| Same, with every floor tiled | median 16.7 ms, 95th percentile 16.9 ms | |
+| Software drawing, with no graphics chip | median 42 ms, 95th percentile 49 ms | |
+| Opening 3D | 0.8 s | |
+
+Shadows are drawn again only when the house changes or a near wall is hidden or shown. Drawing them for every frame caused late frames.
+
+### Phases 4, 5, 7 and 8 limitations
+
+Moved to a later pass, from the priority lists above:
+
+- 7.2: recently used colours, saved colours and project palettes. Colours are typed as HEX or RGB, picked, or chosen from 16 paints.
+- 7.3: a personal library across projects. A material you make belongs to its project.
+- 7.4: transparency, normal maps and bump maps. Real size, direction and shine can be changed.
+- 7.1: strips on a wall always run its full width. There are no freely shaped zones, and wall tops, ends and reveals take no finish of their own.
+- 7.6: colours from an image, and installable colour libraries.
+- 8.5 and 8.6: chevron, basket weave, mixed sizes, custom arrangements, borders and skirting. Herringbone is built.
+
+Other limits:
+
+- Starter materials are drawn by the app. Colours on screen are approximations of real products.
+- Tile counts use one whole tile for every cut piece, so offcuts are not reused. The list says to check on site.
+- Very small tiles on a very large surface are not laid out one by one. The panel says so instead of showing a count.
+- Ceilings show only while walking inside. From above they would hide the rooms.
+- Doors and windows in 3D have plain standard frames, not a chosen product. Door types come in Phase 6.
+- Floors have no thickness, and there is no roof.
+- The right-click menu opens only on the plan. In 3D and in the wall view, use the toolbar.
+- Walking stays on one floor, because there are no stairs yet.

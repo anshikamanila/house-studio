@@ -35,7 +35,7 @@ interface Project {
   name: string;
   createdAt: string;              // ISO 8601
   settings: {
-    displayUnit: 'mm' | 'cm' | 'm';
+    displayUnit: 'mm' | 'cm' | 'm' | 'in' | 'ft-in';
     defaultWallThickness: number;
     defaultWallHeight: number;
     gridSpacing: number;
@@ -43,6 +43,7 @@ interface Project {
   floorOrder: FloorId[];          // lowest first
   floors: Record<FloorId, Floor>;
   assets: Record<AssetId, AssetMeta>;   // image data is stored separately
+  materials: Record<MaterialId, Material>; // every material the project uses, copied in
 }
 
 interface Floor {
@@ -53,6 +54,7 @@ interface Floor {
   walls: Record<WallId, Wall>;
   openings: Record<OpeningId, Opening>;
   rooms: Record<RoomId, RoomRecord>;
+  groups: Record<GroupId, Group>;
   underlay: Underlay | null;
 }
 
@@ -64,6 +66,7 @@ interface Wall {
   endId: VertexId;
   thickness: number;              // centred on the start-end line
   height: number;
+  locked: boolean;
 }
 
 interface OpeningBase {
@@ -73,6 +76,7 @@ interface OpeningBase {
   width: number;
   height: number;
   sill: number;                   // above floor level; 0 for a door by default
+  locked: boolean;
 }
 interface Door extends OpeningBase {
   kind: 'door';
@@ -87,6 +91,12 @@ interface RoomRecord {
   name: string;
   boundary: WallId[];             // walls at the last match
   anchor: { x: number; y: number }; // interior point at the last match
+}
+
+interface Group {                 // a flat list; positions stay with the members
+  id: GroupId;
+  name: string;
+  members: (WallId | OpeningId)[];
 }
 
 interface Underlay {
@@ -127,6 +137,9 @@ Checked after every command and on every load.
 9. An opening's sill is at least 0, and its sill plus height does not exceed the wall height.
 10. Thickness, height and width are positive, and all numbers are finite.
 11. `floorOrder` lists every floor once, from lowest to highest level. No two floors share a level.
+12. Every member of a group is a wall or opening on the same floor, and no item is in two groups.
+13. Every finish refers to a material in the project.
+14. Tiled strips on one side of a wall do not overlap.
 
 A command that would break an invariant fails and changes nothing. A stored file that breaks one opens as "corrupt" with the reason and can still be downloaded.
 
@@ -253,7 +266,7 @@ The `.housestudio` backup file is a single JSON document containing the project,
 
 ## 9. Planned additions
 
-Everything above describes the code today. This section is the agreed design for Phases 3 to 12. Each phase adds its part with a schema version, a migration and a migration test, and then moves the text into the sections above. Field names may change when a phase starts; the rules may not change without updating this file.
+Everything above, and the parts below marked as built, describe the code today. The rest is the agreed design for later phases. Each phase adds its part with a schema version, a migration and a migration test, and then moves the text into the sections above. Field names may change when a phase starts; the rules may not change without updating this file.
 
 ### 9.1 Rules for every new element
 
@@ -263,7 +276,7 @@ Everything above describes the code today. This section is the agreed design for
 4. **Refuse, do not adjust.** Invariants apply to the new elements as they do to walls.
 5. **References use IDs.** If the target is deleted, the command either deletes the dependent item in the same step or refuses. It never leaves a broken reference.
 
-### 9.2 Units (Phase 3)
+### 9.2 Units (built in Phase 3)
 
 `displayUnit` gains `in` and `ft-in`. Storage stays in millimetres: 1 in = 25.4 mm and 1 ft = 304.8 mm exactly. Any length field accepts any unit whatever the display unit is: `4.2 m`, `420cm`, `14 ft`, `14' 6 1/2"`, `174.5 in`. A number without a unit uses the display unit, and in `ft-in` a bare number means feet. Inches are shown to the nearest 1/16. When that is not exact the value is marked `≈`, and leaving the field untouched never changes the stored length. Areas show m² or ft² to match.
 
@@ -283,16 +296,16 @@ type Placement =
 - Positioning **relative to** a wall, corner, room centre or another object is a way of entering a position. The result is stored as an absolute position on the host. It is not a lasting constraint, because constraints between free objects need a solver and can conflict. To keep an item attached to something, host it there.
 - An item over a raised or sunken floor region takes its elevation from that region's surface.
 
-### 9.4 Groups and locks (Phase 3), layers (Phase 9)
+### 9.4 Groups and locks (built in Phase 3), layers (Phase 9)
 
 ```ts
-interface Group { id; floorId; name; members: EntityRef[]; parentId: GroupId | null }
 interface Layer { id; name; visible: boolean; locked: boolean }
 ```
 
-- An entity belongs to at most one group. Groups can be nested, contain no cycles, and stay on one floor. A group left with fewer than two members is removed.
+- An item is in one group at most, and groups are not nested. Grouping an item that is already in a group takes it out of the old one. This replaces the nested design planned earlier, which no requirement asks for.
+- A group left with fewer than two members is removed. If a wall in a group is divided, both pieces stay in it.
 - A group stores no transform. Moving it moves its members in one command, so relative positions are exact.
-- Walls, openings and objects have `locked`. A command that would change a locked entity, **including indirectly**, is refused and names it.
+- Walls and openings have `locked`; objects will too. A command that would change a locked item, **including indirectly**, is refused and names it. A wall counts as changed if an end, its thickness or its height changes. An opening is locked to its place on its wall, so it may move with the wall. Restoring a version ignores locks.
 - Built-in categories (architecture, furniture, lighting, electrical, plumbing, annotations) come from the entity type. User layers are for objects. Hiding affects display and selection, never quantities or cost.
 
 ### 9.5 Architectural elements (Phase 6)
@@ -334,7 +347,20 @@ interface FloorRegion { id; name; outline: { room: RoomId } | { polygon: Point[]
 
 **Columns and beams.** `Column { x, y, rotation, section, base, top }` and `Beam { start, end, section, top }`. Columns are subtracted from floor finish quantities. The app makes no structural claims about either.
 
-### 9.6 Finishes, materials and tiles (Phases 7 and 8)
+### 9.6 Finishes, materials and tiles
+
+**Built (schema version 3).** `packages/model/src/schema.ts` is the exact definition.
+
+- A `Finish` is either a material with a rotation, or a tiling: material, tile size, joint width and colour, pattern, rotation, origin rule, spare and box size.
+- Each wall has a `left` and a `right` face. A face has a finish and a list of strips (`bands`), each with a start height, a height and a finish. A strip runs the whole width of the face.
+- A room record has a floor finish, a ceiling finish and its own ceiling height, or null to use the floor's ceiling height.
+- An opening has a `materialId` for its leaf or frame.
+- A null finish means bare. Dividing or copying a wall keeps its finishes. Turning a room turns the grain with it.
+- The origin is a rule. The 'point' origin is measured from the lower left of the surface.
+- A picture used as a material is an ordinary project asset.
+
+**Planned.** The design below also covers later parts: other surfaces, freely shaped zones, transparency, custom arrangements, borders and skirting.
+
 
 ```ts
 type SurfaceRef =
@@ -400,6 +426,10 @@ type Section = { split: 'rows' | 'columns'; divider: number; children: { size: n
 - `Price { amount, currency, per: 'item' | 'm2' | 'm' | 'box', source, date }` belongs to a material, tile or definition. Totals are calculated.
 
 ### 9.9 Storage changes
+
+Schema version 2 (Phase 3) added `locked` to walls and openings and `groups` to floors. Version 1 files are upgraded when read, with nothing locked and no groups.
+
+Schema version 3 added materials, finishes, wall faces, ceiling heights and opening materials. Older files are upgraded with every surface bare. A floor's ceiling height starts as its tallest wall, or the default wall height if it has none.
 
 | Change | Phase |
 | --- | --- |

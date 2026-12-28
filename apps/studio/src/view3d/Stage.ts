@@ -1,0 +1,679 @@
+import { cellsOf, ceilingOf, faceHeight, openingsOn, surfacesOf } from '@house/finishes';
+import { boundsOf, deriveFloor, dot, leftOf, subtract, wallRun, type DerivedWall, type Point } from '@house/geometry';
+import { includes, planDrag, planSlide, type Plan, type Selection } from '@house/interaction';
+import { activeRooms, type FaceRef, type Floor, type FloorId, type Material, type OpeningId, type Project, type RoomId, type WallId } from '@house/model';
+import { EYE_HEIGHT, addPolygon, lift, newMesh, openingParts, surfaceMesh, thresholds, walk, wallSolid, type Mesh as Triangles, type Part } from '@house/scene3d';
+import {
+  BoxGeometry, Color, DirectionalLight, Group, HemisphereLight, Mesh, MeshStandardMaterial, NeutralToneMapping, PCFShadowMap, PMREMGenerator, PerspectiveCamera,
+  Plane, PlaneGeometry, Raycaster, Scene, Vector2, Vector3, WebGLRenderer, type Object3D,
+} from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import { LineMaterial } from 'three/addons/lines/LineMaterial.js';
+import { LineSegments2 } from 'three/addons/lines/LineSegments2.js';
+import { LineSegmentsGeometry } from 'three/addons/lines/LineSegmentsGeometry.js';
+import { textureOf } from '../materials/textures.ts';
+import { METRE, geometryOf, mapOf, toPlanPoint, toScene } from './geometry.ts';
+
+export type WallStyle = 'whole' | 'near' | 'cut';
+export interface StageState {
+  /** What is shown, which may be the preview of a drag. */
+  project: Project;
+  /** The stored project, which edits start from. */
+  base: Project;
+  floorId: FloorId;
+  selected: readonly Selection[];
+  editing: boolean;
+  walls: WallStyle;
+  allFloors: boolean;
+  openDoors: boolean;
+  snap: boolean;
+}
+export interface Picked { item: Selection | null; floorId: FloorId; shift: boolean; face?: FaceRef; middle?: number }
+interface Events {
+  onPick: (picked: Picked) => void;
+  onOpen: (picked: Picked) => void;
+  /** Called while an item is dragged. `done` is true on release. */
+  onDrag: (plan: Plan, done: boolean) => void;
+  onDragCancelled: () => void;
+  onWalk: (walking: boolean) => void;
+}
+export interface CameraPlace {
+  position: [number, number, number];
+  target: [number, number, number];
+  /** The shape of the view that this place was worked out for, until the user moves the camera. */
+  fitted?: number | null;
+}
+
+const CUT_HEIGHT = 1200;
+const DRAG_START = 4; // pixels
+const WALK_SPEED = 2600; // mm a second
+/** What a mesh stands for, for clicking. */
+interface Pick { floorId: FloorId; item: Selection; wallId?: WallId }
+interface Outwards { at: Vector3; normal: Vector3 }
+interface Drag { items: Selection[]; grabbed: Pick; from: Vector2; plane: Plane; start: Vector3; moved: boolean; plan: Plan | null }
+
+const pickOf = (object: Object3D) => object.userData.pick as Pick | undefined;
+
+/** Draws the house and reports what the pointer does. It never changes the project, and nothing is read back from its meshes but IDs. */
+export class Stage {
+  private readonly renderer: WebGLRenderer;
+  private readonly scene = new Scene();
+  private readonly camera = new PerspectiveCamera(45, 1, 0.05, 600);
+  private readonly controls: OrbitControls;
+  private readonly sun = new DirectionalLight('#fff6ea', 1.9);
+  private readonly sky = new HemisphereLight('#ffffff', '#b8b2a8', 0.75);
+  private readonly ground = new Mesh(new PlaneGeometry(400, 400), new MeshStandardMaterial({ roughness: 1 }));
+  private readonly house = new Group();
+  private readonly outline = new LineSegments2(new LineSegmentsGeometry(), new LineMaterial({ linewidth: 3, depthTest: false, transparent: true }));
+  private readonly made = new Map<string, Object3D>();
+  private readonly plain: Record<'plaster' | 'floor' | 'frame' | 'leaf' | 'glass' | 'metal', MeshStandardMaterial>;
+  private readonly finishes = new Map<string, MeshStandardMaterial>();
+  private readonly observer: ResizeObserver;
+  private readonly environment;
+  private state: StageState | null = null;
+  private drag: Drag | null = null;
+  private press: Vector2 | null = null;
+  private frame = 0;
+  private shadowsStale = true;
+  private walking: { at: Point; yaw: number; pitch: number; keys: Set<string>; before: CameraPlace; last: number } | null = null;
+  private flight: { from: CameraPlace; to: CameraPlace; began: number; then: () => void } | null = null;
+
+  constructor(private readonly host: HTMLElement, private readonly events: Events, start: CameraPlace | null) {
+    this.renderer = new WebGLRenderer({ antialias: true });
+    this.renderer.toneMapping = NeutralToneMapping;
+    this.renderer.shadowMap.enabled = true;
+    this.renderer.shadowMap.type = PCFShadowMap;
+    this.renderer.shadowMap.autoUpdate = false; // moving the camera leaves shadows as they are
+    this.renderer.setPixelRatio(Math.min(2, devicePixelRatio));
+    this.renderer.domElement.className = 'block h-full w-full touch-none';
+    host.append(this.renderer.domElement);
+
+    const generator = new PMREMGenerator(this.renderer);
+    this.environment = generator.fromScene(new RoomEnvironment(), 0.04);
+    generator.dispose();
+    this.scene.environment = this.environment.texture;
+    this.scene.environmentIntensity = 0.35;
+
+    const solid = (roughness: number) => new MeshStandardMaterial({ roughness, vertexColors: true });
+    this.plain = {
+      plaster: solid(0.95), floor: solid(0.9),
+      frame: new MeshStandardMaterial({ color: '#f2f1ed', roughness: 0.5 }), leaf: new MeshStandardMaterial({ color: '#f4f3ef', roughness: 0.55 }),
+      glass: new MeshStandardMaterial({ color: '#c4dbe2', roughness: 0.05, transparent: true, opacity: 0.22 }), metal: new MeshStandardMaterial({ color: '#8c8f92', roughness: 0.35, metalness: 0.9 }),
+    };
+    this.ground.rotation.x = -Math.PI / 2;
+    this.ground.receiveShadow = true;
+    this.sun.castShadow = true;
+    this.sun.shadow.mapSize.set(2048, 2048);
+    this.sun.shadow.bias = -0.0002;
+    this.sun.shadow.normalBias = 0.03;
+    this.outline.renderOrder = 10;
+    this.outline.frustumCulled = false;
+    this.scene.add(this.sky, this.sun, this.sun.target, this.ground, this.house, this.outline);
+
+    this.controls = new OrbitControls(this.camera, this.renderer.domElement);
+    this.controls.maxPolarAngle = Math.PI * 0.495;
+    this.controls.minDistance = 0.5;
+    this.controls.maxDistance = 200;
+    this.controls.addEventListener('change', this.render);
+    this.controls.addEventListener('start', () => { this.fitted = null; });
+    if (start) this.setCamera(start);
+    this.placed = start !== null;
+    this.fitted = start?.fitted ?? null;
+
+    const canvas = this.renderer.domElement;
+    // Seen before the camera controls, so that a press on a chosen item can keep the camera still.
+    host.addEventListener('pointerdown', this.onDown, true);
+    canvas.addEventListener('pointermove', this.onMove);
+    canvas.addEventListener('pointerup', this.onUp);
+    canvas.addEventListener('pointercancel', this.cancelDrag);
+    canvas.addEventListener('dblclick', this.onDouble);
+    canvas.addEventListener('contextmenu', prevent);
+    addEventListener('keydown', this.onKey, true);
+    addEventListener('keyup', this.onKeyUp, true);
+    addEventListener('blur', this.releaseKeys);
+    this.observer = new ResizeObserver(this.resize);
+    this.observer.observe(host);
+    this.resize();
+  }
+  private placed: boolean;
+  private fitted: number | null;
+
+  dispose() {
+    cancelAnimationFrame(this.frame);
+    this.observer.disconnect();
+    this.host.removeEventListener('pointerdown', this.onDown, true);
+    removeEventListener('keydown', this.onKey, true);
+    removeEventListener('keyup', this.onKeyUp, true);
+    removeEventListener('blur', this.releaseKeys);
+    this.controls.dispose();
+    for (const object of this.made.values()) release(object);
+    for (const material of [...Object.values(this.plain), ...this.finishes.values()]) material.dispose();
+    this.outline.geometry.dispose();
+    this.outline.material.dispose();
+    this.ground.geometry.dispose();
+    this.ground.material.dispose();
+    this.environment.dispose();
+    this.renderer.dispose();
+    this.renderer.domElement.remove();
+  }
+
+  /** Where the camera is, to return to later. While walking it is where the walk began from. */
+  get place(): CameraPlace | null {
+    return this.placed ? this.where : null; // nothing has been shown yet
+  }
+  private get where(): CameraPlace {
+    return this.walking?.before ?? { position: this.camera.position.toArray(), target: this.controls.target.toArray(), fitted: this.fitted };
+  }
+  private setCamera({ position, target }: CameraPlace) {
+    this.camera.position.fromArray(position);
+    this.controls.target.fromArray(target);
+    this.controls.update();
+  }
+
+  setColours(colours: { scene: string; ground: string; plaster: string; floor: string; accent: string }) {
+    this.scene.background = new Color(colours.scene);
+    this.ground.material.color.set(colours.ground);
+    this.plain.plaster.color.set(colours.plaster);
+    this.plain.floor.color.set(colours.floor);
+    this.outline.material.color.set(colours.accent);
+    this.render();
+  }
+
+  // ---- Building the scene --------------------------------------------------
+
+  update(state: StageState) {
+    const first = this.state === null;
+    const movedFloor = !first && this.state?.floorId !== state.floorId;
+    this.state = state;
+    this.rebuild();
+    const reshaped = this.fitted !== null && Math.abs(this.fitted - this.camera.aspect) > 0.01;
+    if ((first && (!this.placed || reshaped)) || movedFloor) this.fit();
+    if (movedFloor && this.walking) this.stopWalking();
+    this.render();
+  }
+
+  private rebuild() {
+    const { state } = this;
+    if (!state) return;
+    this.shadowsStale = true;
+    const { project, floorId } = state;
+    const inside = this.walking !== null;
+    const cut = state.walls === 'cut' && !inside ? CUT_HEIGHT : Infinity;
+    const wanted = new Map<string, () => Object3D>();
+    const index = project.floorOrder.indexOf(floorId);
+    project.floorOrder.forEach((id, at) => {
+      const floor = project.floors[id];
+      // The floors below hold the shown one up. Floors above would hide it.
+      if (floor && (id === floorId || (state.allFloors && !inside) || (state.allFloors && at < index))) this.addFloor(wanted, project, floor, id === floorId ? cut : Infinity, inside);
+    });
+    for (const [key, object] of this.made) {
+      if (wanted.has(key)) continue;
+      this.house.remove(object);
+      release(object);
+      this.made.delete(key);
+    }
+    for (const [key, make] of wanted) {
+      if (this.made.has(key)) continue;
+      const object = make();
+      this.made.set(key, object);
+      this.house.add(object);
+    }
+    this.drawOutline();
+    const lowest = project.floors[project.floorOrder[0] ?? floorId]?.elevation ?? 0;
+    this.ground.position.y = (state.allFloors ? lowest : project.floors[floorId]?.elevation ?? 0) * METRE - 0.02;
+    this.placeSun();
+  }
+
+  private addFloor(wanted: Map<string, () => Object3D>, project: Project, floor: Floor, cut: number, inside: boolean) {
+    const derived = deriveFloor(floor);
+    const base = `${floor.id} ${floor.elevation}`;
+    const at = (object: Object3D) => {
+      object.position.y = floor.elevation * METRE;
+      return object;
+    };
+    const outwards = new Map<string, Outwards | null>();
+    for (const wall of derived.walls.values()) {
+      const wallId = wall.id as WallId;
+      const own = openingsOn(floor, wall.id);
+      const out = outwardsOf(wall, floor.elevation);
+      outwards.set(wall.id, out);
+      const shape = `${coordinates(wall.outline)} ${floor.walls[wallId]?.height ?? 0} ${cut} ${JSON.stringify(own.map(({ offset, width, sill, height }) => [offset, width, sill, height]))}`;
+      wanted.set(`wall ${base} ${wall.id} ${shape} ${out ? 'out' : ''}`, () =>
+        at(this.solid(wallSolid(floor, wall, cut), this.plain.plaster, { floorId: floor.id, item: { kind: 'wall', id: wallId }, wallId }, out)));
+    }
+    for (const opening of derived.openings.values()) {
+      const stored = floor.openings[opening.id as OpeningId];
+      if (!stored || stored.sill >= cut) continue;
+      const material = stored.materialId ? project.materials[stored.materialId] : undefined;
+      const open = this.state?.openDoors ?? false;
+      wanted.set(`opening ${base} ${JSON.stringify(stored)} ${coordinates([opening.leftNear, opening.leftFar, opening.rightNear])} ${cut} ${open} ${lookKey(material)}`, () => {
+        const group = new Group();
+        const pick: Pick = { floorId: floor.id, item: { kind: 'opening', id: stored.id }, wallId: stored.wallId };
+        for (const part of openingParts(floor, opening, { open, cut })) {
+          const painted = material && (part.role === 'leaf' || (stored.kind === 'window' && part.role === 'frame')) ? this.finish(material, false, false) : this.plain[part.role];
+          const mesh = new Mesh(new BoxGeometry(part.size[0] * METRE, part.size[1] * METRE, part.size[2] * METRE), painted);
+          placePart(mesh, part);
+          mesh.castShadow = part.role !== 'glass';
+          mesh.receiveShadow = true;
+          mesh.userData.pick = pick;
+          group.add(mesh);
+        }
+        // An unseen box, so that a click anywhere in the opening finds it.
+        const top = Math.min(cut, stored.sill + stored.height);
+        const { wall } = opening;
+        const middle = { x: (opening.leftNear.x + opening.rightFar.x) / 2, y: (opening.leftNear.y + opening.rightFar.y) / 2 };
+        const area = new Mesh(new BoxGeometry(stored.width * METRE, (top - stored.sill) * METRE, wall.thickness * METRE), this.plain.glass);
+        placePart(area, { centre: lift(middle, (stored.sill + top) / 2), angle: Math.atan2(wall.direction.y, wall.direction.x) });
+        area.visible = false;
+        area.userData.pick = pick;
+        area.userData.unseen = true;
+        group.add(area);
+        group.userData.outwards = outwards.get(stored.wallId);
+        return at(group);
+      });
+    }
+
+    for (const [id, room] of activeRooms(floor)) {
+      const cells = cellsOf(room);
+      const shape = `${base} ${id} ${coordinates(room.net.flat())}`;
+      const pick: Pick = { floorId: floor.id, item: { kind: 'room', id } };
+      wanted.set(`floor ${shape}`, () => at(this.solid(flat(cells, 0), this.plain.floor, pick, null)));
+      if (inside) wanted.set(`ceiling ${shape} ${ceilingOf(floor, id)}`, () => at(this.solid(flat(cells, ceilingOf(floor, id), true), this.plain.plaster, pick, null)));
+    }
+    const doorways = thresholds(floor);
+    if (doorways.length > 0) wanted.set(`doorways ${base} ${coordinates(doorways.flat())}`, () => at(this.solid(flat(doorways, 0), this.plain.floor, null, null)));
+
+    for (const surface of surfacesOf(floor)) {
+      const material = project.materials[surface.finish.materialId];
+      if (!material || (surface.on === 'ceiling' && !inside)) continue;
+      const starts = surface.finish.kind === 'tiles' && surface.finish.origin.at === 'wall' ? derived.walls.get(surface.finish.origin.wallId) : undefined;
+      const [ref] = surface.refs;
+      const key = `finish ${base} ${surface.key} ${cut} ${JSON.stringify([surface.cells, surface.finish, surface.wall, surface.level])} ${lookKey(material)} ${starts ? coordinates(starts.outline) : ''}`;
+      wanted.set(key, () => {
+        const { main, joints } = surfaceMesh(floor, surface, material, cut);
+        const group = new Group();
+        group.add(this.solid(main, this.finish(material, joints === null), null, null));
+        if (joints && surface.finish.kind === 'tiles') group.add(this.solid(joints, this.finish(jointMaterial(surface.finish.joint.colour), false), null, null));
+        // Finishes are not thick enough to cast a shadow of their own.
+        group.traverse((object) => { object.castShadow = false; });
+        group.userData.outwards = ref && 'wallId' in ref ? outwards.get(ref.wallId) : null;
+        return at(group);
+      });
+    }
+  }
+
+  private solid(triangles: Triangles, material: MeshStandardMaterial, pick: Pick | null, outwards: Outwards | null): Mesh {
+    const mesh = new Mesh(geometryOf(triangles), material);
+    mesh.castShadow = true;
+    mesh.receiveShadow = true;
+    mesh.userData = { pick, outwards };
+    return mesh;
+  }
+
+  /** `shaded` is for meshes that carry a tone for each tile. Boxes do not. */
+  private finish(material: Material, boards: boolean, shaded = true): MeshStandardMaterial {
+    const key = `${lookKey(material)} ${boards} ${shaded}`;
+    let made = this.finishes.get(key);
+    if (!made) {
+      const canvas = textureOf(material, boards);
+      made = new MeshStandardMaterial({ roughness: material.roughness, metalness: material.metalness, vertexColors: shaded });
+      if (canvas) made.map = mapOf(canvas);
+      else made.color.set(material.colour);
+      this.finishes.set(key, made);
+    }
+    return made;
+  }
+
+  private drawOutline() {
+    const { state } = this;
+    const floor = state?.project.floors[state.floorId];
+    const lines = floor && !this.walking ? state.selected.flatMap((item) => outlineOf(floor, item, state.walls === 'cut' ? CUT_HEIGHT : Infinity)) : [];
+    this.outline.visible = lines.length > 0;
+    if (!floor || lines.length === 0) return;
+    this.outline.geometry.dispose();
+    this.outline.geometry = new LineSegmentsGeometry().setPositions(lines.flat());
+    this.outline.position.y = floor.elevation * METRE;
+  }
+
+  private bounds() {
+    const floor = this.state?.project.floors[this.state.floorId];
+    const box = floor && boundsOf([...deriveFloor(floor).walls.values()].flatMap((wall) => wall.outline));
+    return { floor, box: box ?? { minX: 0, minY: 0, maxX: 6000, maxY: 5000 } };
+  }
+
+  private placeSun() {
+    const { box, floor } = this.bounds();
+    const middle = toScene({ x: (box.minX + box.maxX) / 2, y: (box.minY + box.maxY) / 2 }, floor?.elevation ?? 0);
+    const reach = (Math.hypot(box.maxX - box.minX, box.maxY - box.minY) / 2 + 4000) * METRE;
+    this.sun.target.position.set(...middle);
+    this.sun.position.set(middle[0] - reach * 0.8, middle[1] + reach * 1.7, middle[2] + reach * 0.9);
+    const { camera } = this.sun.shadow;
+    Object.assign(camera, { left: -reach, right: reach, top: reach, bottom: -reach, near: 0.1, far: reach * 5 });
+    camera.updateProjectionMatrix();
+  }
+
+  /** Shows the whole floor from above one corner. */
+  fit() {
+    const { box, floor } = this.bounds();
+    const [x, y, z] = toScene({ x: (box.minX + box.maxX) / 2, y: (box.minY + box.maxY) / 2 }, (floor?.elevation ?? 0) + 900);
+    // Far enough for a ball around the whole floor to fit in the narrower direction of the view.
+    const radius = Math.hypot(box.maxX - box.minX, box.maxY - box.minY, 2700) / 2 * METRE;
+    const upwards = ((this.camera.fov / 2) * Math.PI) / 180;
+    const away = radius / Math.sin(Math.min(upwards, Math.atan(Math.tan(upwards) * this.camera.aspect)));
+    this.setCamera({ position: [x + away * 0.38, y + away * 0.68, z + away * 0.63], target: [x, y, z] });
+    this.placed = true;
+    this.fitted = this.camera.aspect;
+    this.render();
+  }
+
+  // ---- Rendering -----------------------------------------------------------
+
+  private readonly render = () => {
+    if (this.frame === 0) this.frame = requestAnimationFrame(this.tick);
+  };
+
+  private readonly tick = (now: number) => {
+    this.frame = 0;
+    if (this.flight) this.fly(now);
+    if (this.walking) this.step(now);
+    const near = this.state?.walls === 'near' && !this.walking;
+    for (const object of this.house.children) {
+      const outwards = object.userData.outwards as Outwards | null | undefined;
+      const visible = !(near && outwards && outwards.normal.dot(this.camera.position.clone().sub(outwards.at)) > 0);
+      if (visible === object.visible) continue;
+      object.visible = visible;
+      this.shadowsStale = true;
+    }
+    if (this.shadowsStale) this.renderer.shadowMap.needsUpdate = true;
+    this.shadowsStale = false;
+    this.renderer.render(this.scene, this.camera);
+    if (this.flight || (this.walking && this.walking.keys.size > 0)) this.render();
+  };
+
+  private readonly resize = () => {
+    const { clientWidth, clientHeight } = this.host;
+    if (clientWidth === 0 || clientHeight === 0) return;
+    this.renderer.setSize(clientWidth, clientHeight, false);
+    this.camera.aspect = clientWidth / clientHeight;
+    this.camera.updateProjectionMatrix();
+    this.outline.material.resolution.set(clientWidth, clientHeight);
+    if (this.state && !this.walking && this.fitted !== null && Math.abs(this.fitted - this.camera.aspect) > 0.01) this.fit();
+    this.render();
+  };
+
+  // ---- Pointer -------------------------------------------------------------
+
+  private hitAt(event: { clientX: number; clientY: number }) {
+    const { left, top, width, height } = this.renderer.domElement.getBoundingClientRect();
+    const ray = new Raycaster();
+    ray.setFromCamera(new Vector2(((event.clientX - left) / width) * 2 - 1, 1 - ((event.clientY - top) / height) * 2), this.camera);
+    const shown = this.house.children.filter((object) => object.visible);
+    const hit = ray.intersectObjects(shown, true).find(({ object }) => pickOf(object) && (object.visible || object.userData.unseen));
+    return { ray: ray.ray, hit, pick: hit && pickOf(hit.object) };
+  }
+
+  private describe(event: PointerEvent | MouseEvent): Picked {
+    const { hit, pick } = this.hitAt(event);
+    const { state } = this;
+    const picked: Picked = { item: pick?.item ?? null, floorId: pick?.floorId ?? state?.floorId ?? 'floor_none', shift: event.shiftKey };
+    const floor = pick && state?.project.floors[pick.floorId];
+    const wall = pick?.wallId && floor ? deriveFloor(floor).walls.get(pick.wallId) : undefined;
+    if (!hit || !pick?.wallId || !wall) return picked;
+    const from = subtract(toPlanPoint(hit.point), wall.start);
+    // At an opening the surface that was hit may be the far one, so the viewer's own side decides.
+    const eye = subtract(toPlanPoint(this.camera.position), wall.start);
+    const across = pick.item.kind === 'opening' ? eye : from;
+    return { ...picked, face: { wallId: pick.wallId, side: dot(across, leftOf(wall.direction)) > 0 ? 'left' : 'right' }, middle: dot(from, wall.direction) };
+  }
+
+  private readonly onDown = (event: PointerEvent) => {
+    if (event.target !== this.renderer.domElement) return;
+    if (document.activeElement instanceof HTMLElement) document.activeElement.blur(); // applies a value being typed
+    if (event.button !== 0) return;
+    this.press = new Vector2(event.clientX, event.clientY);
+    const { state } = this;
+    if (this.walking || !state?.editing || event.shiftKey) return;
+    const { hit, pick, ray } = this.hitAt(event);
+    if (!hit || !pick || pick.floorId !== state.floorId || pick.item.kind === 'room' || !includes(state.selected, pick.item)) return;
+    const wall = pick.wallId ? deriveFloor(state.project.floors[pick.floorId] ?? emptyFloor).walls.get(pick.wallId) : undefined;
+    if (!wall) return;
+    const single = pick.item.kind === 'opening' && state.selected.length === 1;
+    const normal = single ? new Vector3(-wall.direction.y, 0, -wall.direction.x) : new Vector3(0, 1, 0);
+    const plane = new Plane().setFromNormalAndCoplanarPoint(normal.normalize(), hit.point);
+    const start = ray.intersectPlane(plane, new Vector3());
+    if (!start) return;
+    this.controls.enabled = false; // this press belongs to the item until it is released
+    this.renderer.domElement.setPointerCapture(event.pointerId);
+    this.drag = { items: [...state.selected], grabbed: pick, from: this.press, plane, start, moved: false, plan: null };
+  };
+
+  private readonly onMove = (event: PointerEvent) => {
+    if (this.walking && this.press && event.buttons & 1) {
+      this.walking.yaw -= event.movementX * 0.004;
+      this.walking.pitch = Math.max(-1.2, Math.min(1.2, this.walking.pitch - event.movementY * 0.004));
+      this.render();
+      return;
+    }
+    const { drag, state } = this;
+    if (!drag || !state) return;
+    if (!drag.moved && Math.hypot(event.clientX - drag.from.x, event.clientY - drag.from.y) < DRAG_START) return;
+    drag.moved = true;
+    const at = this.hitAt(event).ray.intersectPlane(drag.plane, new Vector3());
+    const floor = state.base.floors[state.floorId];
+    if (!at || !floor) return;
+    const by = subtract(toPlanPoint(at), toPlanPoint(drag.start));
+    const grid = state.snap && !event.metaKey && !event.ctrlKey ? state.base.settings.gridSpacing : null;
+    const { item, wallId } = drag.grabbed;
+    const wall = wallId && deriveFloor(floor).walls.get(wallId);
+    drag.plan = item.kind === 'opening' && drag.items.length === 1 && wall
+      ? planSlide(floor, item.id, dot(by, wall.direction), (at.y - drag.start.y) / METRE, grid)
+      : planDrag(floor, drag.items, by, grid);
+    this.events.onDrag(drag.plan, false);
+  };
+
+  private readonly onUp = (event: PointerEvent) => {
+    const { drag, press } = this;
+    this.drag = null;
+    this.press = null;
+    this.controls.enabled = !this.walking;
+    if (drag?.moved) {
+      if (drag.plan) this.events.onDrag(drag.plan, true);
+      return;
+    }
+    if (event.button !== 0 || !press || this.walking || Math.hypot(event.clientX - press.x, event.clientY - press.y) > DRAG_START) return;
+    this.events.onPick(this.describe(event));
+  };
+
+  private readonly cancelDrag = () => {
+    if (!this.drag) return;
+    this.drag = null;
+    this.press = null;
+    this.controls.enabled = !this.walking;
+    this.events.onDragCancelled();
+  };
+
+  private readonly onDouble = (event: MouseEvent) => {
+    if (!this.walking) this.events.onOpen(this.describe(event));
+  };
+
+  // ---- Moving the camera ---------------------------------------------------
+
+  /** Turns to look straight at one side of a wall, and then calls back. */
+  faceWall({ wallId, side }: FaceRef, then: () => void) {
+    const floor = this.state?.project.floors[this.state.floorId];
+    const run = floor && wallRun(deriveFloor(floor).walls, wallId, side);
+    if (!floor || !run) {
+      then();
+      return;
+    }
+    const height = Math.max(...run.faces.map(({ face }) => faceHeight(floor, face.wall, face.side)));
+    const half = Math.max(run.length / 2 / this.camera.aspect, height / 2);
+    const away = (half * 1.15) / Math.tan(((this.camera.fov / 2) * Math.PI) / 180);
+    const middle = { x: run.origin.x + (run.direction.x * run.length) / 2, y: run.origin.y + (run.direction.y * run.length) / 2 };
+    // The viewer stands on the right of the direction in which the wall is read.
+    const eye = { x: middle.x + run.direction.y * away, y: middle.y - run.direction.x * away };
+    const level = floor.elevation + height / 2;
+    const to: CameraPlace = { position: toScene(eye, level), target: toScene(middle, level) };
+    if (matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      then();
+      return;
+    }
+    this.controls.enabled = false;
+    this.flight = { from: this.where, to, began: performance.now(), then };
+    this.render();
+  }
+
+  private fly(now: number) {
+    const { flight } = this;
+    if (!flight) return;
+    const t = Math.min(1, (now - flight.began) / 450);
+    const k = 1 - (1 - t) ** 3;
+    const mix = (a: [number, number, number], b: [number, number, number]) => a.map((value, i) => value + ((b[i] ?? value) - value) * k) as [number, number, number];
+    this.camera.position.fromArray(mix(flight.from.position, flight.to.position));
+    this.camera.lookAt(new Vector3().fromArray(mix(flight.from.target, flight.to.target)));
+    if (t < 1) return;
+    this.flight = null;
+    // The place to return to is the one before the turn.
+    this.setCamera(flight.from);
+    this.controls.enabled = true;
+    flight.then();
+  }
+
+  /** Goes inside at eye height. Returns false if there is no room to stand in. */
+  startWalking(preferred: RoomId | null): boolean {
+    const floor = this.state?.project.floors[this.state.floorId];
+    if (!floor) return false;
+    const rooms = activeRooms(floor);
+    const room = (preferred && rooms.get(preferred)) ?? [...rooms.values()].sort((a, b) => b.netArea - a.netArea)[0];
+    if (!room) return false;
+    const before = this.where;
+    this.controls.enabled = false;
+    // Looks along the longer side of the room.
+    const box = boundsOf(room.net[0] ?? []);
+    const wide = box !== null && box.maxX - box.minX > box.maxY - box.minY;
+    const at = walk(floor, room.label, room.label);
+    this.walking = { at, yaw: wide ? -Math.PI / 2 : 0, pitch: -0.05, keys: new Set(), before, last: 0 };
+    this.camera.fov = 65;
+    this.camera.updateProjectionMatrix();
+    this.rebuild();
+    this.render();
+    this.events.onWalk(true);
+    return true;
+  }
+
+  stopWalking() {
+    const { walking } = this;
+    if (!walking) return;
+    this.walking = null;
+    this.camera.fov = 45;
+    this.camera.updateProjectionMatrix();
+    this.controls.enabled = true;
+    this.setCamera(walking.before);
+    this.rebuild();
+    this.render();
+    this.events.onWalk(false);
+  }
+
+  /** Where the walker is on the plan. */
+  get standing(): Point | null {
+    return this.walking?.at ?? null;
+  }
+
+  private step(now: number) {
+    const { walking, state } = this;
+    const floor = state?.project.floors[state.floorId];
+    if (!walking || !floor) return;
+    const seconds = walking.last === 0 ? 0 : Math.min(0.1, (now - walking.last) / 1000);
+    walking.last = walking.keys.size > 0 ? now : 0;
+    const held = (...keys: string[]) => (keys.some((key) => walking.keys.has(key)) ? 1 : 0);
+    if (seconds > 0) {
+      walking.yaw += (held('arrowleft', 'q') - held('arrowright', 'e')) * 1.7 * seconds;
+      const ahead = held('w', 'arrowup') - held('s', 'arrowdown');
+      const aside = held('d') - held('a');
+      const reach = (WALK_SPEED * seconds) / Math.max(1, Math.hypot(ahead, aside));
+      const [sin, cos] = [Math.sin(walking.yaw), Math.cos(walking.yaw)];
+      // Facing up the plan at yaw 0, and to the left as it grows.
+      const to = { x: walking.at.x + (-sin * ahead + cos * aside) * reach, y: walking.at.y + (cos * ahead + sin * aside) * reach };
+      if (ahead !== 0 || aside !== 0) walking.at = walk(floor, walking.at, to);
+    }
+    this.camera.position.set(...toScene(walking.at, floor.elevation + EYE_HEIGHT));
+    this.camera.rotation.set(walking.pitch, walking.yaw, 0, 'YXZ');
+  }
+
+  private readonly onKey = (event: KeyboardEvent) => {
+    if (this.drag && event.key === 'Escape') this.cancelDrag();
+    if (!this.walking || (event.target instanceof Element && event.target.closest('input, select, textarea, dialog'))) return;
+    const key = event.key.toLowerCase();
+    if (key === 'escape') this.stopWalking();
+    else if (WALK_KEYS.has(key) && !event.metaKey && !event.ctrlKey) {
+      this.walking.keys.add(key);
+      this.render();
+    } else return;
+    event.preventDefault();
+    event.stopImmediatePropagation(); // these letters also choose tools
+  };
+  private readonly onKeyUp = (event: KeyboardEvent) => { this.walking?.keys.delete(event.key.toLowerCase()); };
+  private readonly releaseKeys = () => { this.walking?.keys.clear(); };
+
+  /** A still picture of the current view. */
+  picture(): Promise<Blob | null> {
+    this.renderer.render(this.scene, this.camera);
+    return new Promise((resolve) => { this.renderer.domElement.toBlob(resolve, 'image/png'); });
+  }
+}
+
+const WALK_KEYS = new Set(['w', 'a', 's', 'd', 'q', 'e', 'arrowup', 'arrowdown', 'arrowleft', 'arrowright']);
+const emptyFloor = { vertices: {}, walls: {}, openings: {} };
+const prevent = (event: Event) => { event.preventDefault(); };
+const coordinates = (points: readonly Point[]) => points.map(({ x, y }) => `${x.toFixed(2)},${y.toFixed(2)}`).join(' ');
+const lookKey = (material: Material | undefined) =>
+  material ? JSON.stringify([material.look, material.colour, material.repeat, material.roughness, material.metalness, material.look === 'photo' && textureOf(material, false) ? material.assetId : null]) : '';
+const jointMaterial = (colour: string): Material => ({
+  id: `material_joint-${colour.slice(1)}`, name: 'Joint', category: 'ceramic', look: 'plain', colour, assetId: null, repeat: { width: 1000, height: 1000 }, roughness: 0.95, metalness: 0,
+});
+
+function flat(cells: readonly Point[][], level: number, down = false): Triangles {
+  const mesh = newMesh();
+  for (const cell of cells) addPolygon(mesh, (down ? [...cell].reverse() : cell).map((p) => lift(p, level)));
+  return mesh;
+}
+
+function placePart(mesh: Mesh, { centre, angle }: Omit<Part, 'role' | 'size'>) {
+  mesh.position.set(...(centre.map((value) => value * METRE) as [number, number, number]));
+  mesh.rotation.y = angle;
+}
+
+function release(object: Object3D) {
+  object.traverse((each) => { if (each instanceof Mesh) (each.geometry as BoxGeometry).dispose(); });
+}
+
+/** The outside of a wall that has a room on one side only. */
+function outwardsOf(wall: DerivedWall, elevation: number): Outwards | null {
+  if ((wall.leftRoom === null) === (wall.rightRoom === null)) return null;
+  const sign = wall.leftRoom ? -1 : 1;
+  const [x, y, z] = toScene({ x: (wall.start.x + wall.end.x) / 2, y: (wall.start.y + wall.end.y) / 2 }, elevation);
+  const normal = leftOf(wall.direction);
+  return { at: new Vector3(x, y, z), normal: new Vector3(normal.x * sign, 0, -normal.y * sign) };
+}
+
+/** The edges of an item, as pairs of points. An outline never hides a material. */
+function outlineOf(floor: Floor, item: Selection, cut: number): number[][] {
+  const derived = deriveFloor(floor);
+  const box = (ring: readonly Point[], bottom: number, top: number) => ring.flatMap((a, index) => {
+    const b = ring[(index + 1) % ring.length] ?? a;
+    return [[...toScene(a, bottom), ...toScene(b, bottom)], [...toScene(a, top), ...toScene(b, top)], [...toScene(a, bottom), ...toScene(a, top)]];
+  });
+  if (item.kind === 'wall') {
+    const wall = derived.walls.get(item.id);
+    return wall ? box([wall.rightFace[0], wall.rightFace[1], wall.leftFace[1], wall.leftFace[0]], 0, Math.min(cut, floor.walls[item.id]?.height ?? 0)) : [];
+  }
+  if (item.kind === 'opening') {
+    const [opening, stored] = [derived.openings.get(item.id), floor.openings[item.id]];
+    if (!opening || !stored || stored.sill >= cut) return [];
+    return box([opening.rightNear, opening.rightFar, opening.leftFar, opening.leftNear], stored.sill, Math.min(cut, stored.sill + stored.height));
+  }
+  if (item.kind !== 'room') return [];
+  return (activeRooms(floor).get(item.id)?.net ?? []).flatMap((ring) => ring.map((a, index) => [...toScene(a, 10), ...toScene(ring[(index + 1) % ring.length] ?? a, 10)]));
+}
+

@@ -1,4 +1,5 @@
-import type { DisplayUnit } from '@house/model';
+import { spanOf } from '@house/interaction';
+import { UNIT_LABELS, lengthText, type DisplayUnit } from '@house/model';
 import { useEffect, useRef, useState } from 'react';
 import { useStore } from 'zustand';
 import { Button, inputClass } from '../ui/controls.tsx';
@@ -25,8 +26,16 @@ export function DrawPanel({ editor, unit }: { editor: Editor; unit: DisplayUnit 
   }, [drawing, editor]);
 
   if (draft?.kind === 'calibrate' && draft.second) return <CalibratePanel editor={editor} unit={unit} />;
+  if (draft?.kind === 'measure') {
+    const { length, across, up } = spanOf(draft.from, draft.to);
+    return (
+      <p role="status" data-testid="measure" className="pointer-events-none absolute top-4 left-1/2 flex w-max max-w-[calc(100%-2rem)] -translate-x-1/2 flex-wrap gap-x-5 rounded-md border border-control-line bg-sheet px-4 py-2">
+        <strong className="font-semibold">{lengthText(length, unit)}</strong><span>Across {lengthText(across, unit)}</span><span>Up {lengthText(up, unit)}</span>
+      </p>
+    );
+  }
   if (!drawing) return null;
-  const labels = draft.kind === 'wall' ? [`Centreline length (${unit})`, 'Angle (degrees)'] : [`Clear width (${unit})`, `Clear depth (${unit})`];
+  const labels = draft.kind === 'wall' ? [`Centreline length (${UNIT_LABELS[unit]})`, 'Angle (degrees)'] : [`Clear width (${UNIT_LABELS[unit]})`, `Clear depth (${UNIT_LABELS[unit]})`];
   return (
     <form
       className="absolute top-4 left-1/2 flex w-max max-w-[calc(100%-2rem)] -translate-x-1/2 flex-wrap items-end gap-3 rounded-md border border-control-line bg-sheet p-3"
@@ -65,7 +74,7 @@ function CalibratePanel({ editor, unit }: { editor: Editor; unit: DisplayUnit })
       }}
     >
       <label className="w-56 text-sm font-medium text-ink-soft">
-        <span className="mb-1 block">Real distance between points ({unit})</span>
+        <span className="mb-1 block">Real distance between points ({UNIT_LABELS[unit]})</span>
         <input autoFocus autoComplete="off" className={inputClass} value={text} onChange={(event) => { setText(event.target.value); }} />
       </label>
       <Button variant="primary" type="submit" disabled={text.trim() === ''}>Apply scale</Button>

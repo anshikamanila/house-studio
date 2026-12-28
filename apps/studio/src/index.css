@@ -25,6 +25,10 @@
   --room: #e2e7ec;
   --below: #eceef0;
   --below-line: #8d949c;
+  --scene: #e4e8ec;
+  --ground: #d5dadf;
+  --plaster: #ecebe7;
+  --bare-floor: #c9c6bf;
 }
 :root[data-theme='dark'] {
   color-scheme: dark;
@@ -45,6 +49,10 @@
   --room: #333b45;
   --below: #282c31;
   --below-line: #737a83;
+  --scene: #202327;
+  --ground: #2a2e33;
+  --plaster: #d9d8d4;
+  --bare-floor: #a5a29b;
 }
 /* The frame. Controls inside it pick these values up. */
 .chrome {

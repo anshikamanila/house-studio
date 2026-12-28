@@ -66,8 +66,9 @@ test('AT-201, AT-204: levels cannot clash, and a floor can be deleted and brough
   await setField(page, 'Floor level (mm)', '-3000');
   await expect(floors(page).getByRole('button')).toHaveText(['First floor', 'Ground floor']);
   await page.getByRole('button', { name: 'Delete floor' }).click();
+  await page.getByRole('dialog', { name: 'Delete First floor?' }).getByRole('button', { name: 'Delete floor' }).click();
   await expect(floors(page).getByRole('button')).toHaveText(['Ground floor']);
-  await page.getByRole('button', { name: 'Undo' }).click();
+  await page.getByRole('status').filter({ hasText: 'Deleted First floor' }).getByRole('button', { name: 'Undo' }).click();
   await expect(floors(page).getByRole('button')).toHaveText(['First floor', 'Ground floor']);
 });
 

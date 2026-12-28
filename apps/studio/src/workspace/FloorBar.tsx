@@ -1,16 +1,21 @@
 import type { DisplayUnit, Floor, FloorId, Project } from '@house/model';
-import { MAX_NAME_LENGTH, formatLength, parseLength } from '@house/model';
+import { MAX_NAME_LENGTH, UNIT_LABELS, formatLength, parseLength } from '@house/model';
 import { useState } from 'react';
-import type { Editor } from '../plan2d/editor.ts';
-import { Button, Dialog, DialogActions, ErrorText, inputClass } from '../ui/controls.tsx';
+import { useStore } from 'zustand';
+import type { Editor, Mode } from '../plan2d/editor.ts';
+import { Button, Dialog, DialogActions, ErrorText, Segments, inputClass } from '../ui/controls.tsx';
+
+const MODES: readonly (readonly [Mode, string])[] = [['plan', 'Plan'], ['split', 'Plan and 3D'], ['3d', '3D'], ['wall', 'Wall']];
 
 /** Switches between floors, lowest first, and adds new ones. */
 export function FloorBar({ editor, project, floorId }: { editor: Editor; project: Project; floorId: FloorId }) {
   const [adding, setAdding] = useState(false);
+  const mode = useStore(editor.store, (state) => state.mode);
   return (
-    <div className="flex h-11 shrink-0 items-center gap-1 border-b border-rule bg-sheet px-2">
+    <div className="flex min-h-11 shrink-0 flex-wrap items-center gap-1 border-b border-rule bg-sheet px-2 py-1">
       <FloorTabs project={project} floorId={floorId} onSelect={editor.setFloor} />
       <Button variant="quiet" onClick={() => { editor.cancel(); setAdding(true); }}>Add floor</Button>
+      <div className="ml-auto shrink-0"><Segments label="View" value={mode} options={MODES} onChange={editor.setMode} /></div>
       {adding && <AddFloorDialog editor={editor} project={project} onClose={() => { setAdding(false); }} />}
     </div>
   );
@@ -18,7 +23,7 @@ export function FloorBar({ editor, project, floorId }: { editor: Editor; project
 
 export function FloorTabs({ project, floorId, onSelect }: { project: Project; floorId: FloorId; onSelect: (id: FloorId) => void }) {
   return (
-    <div role="group" aria-label="Floors" className="flex min-w-0 gap-1 overflow-x-auto p-1">
+    <div role="group" aria-label="Floors" className="flex min-w-24 gap-1 overflow-x-auto p-1">
       {project.floorOrder.map((id) => (
         <button
           key={id}
@@ -65,7 +70,7 @@ function AddFloorDialog({ editor, project, onClose }: { editor: Editor; project:
   const [error, setError] = useState<string | null>(null);
 
   const submit = () => {
-    const elevation = parseLength(typedLevel ?? formatLength(level, unit), unit);
+    const elevation = typedLevel === null ? level : parseLength(typedLevel, unit);
     if (elevation === null) {
       setError('Enter a level, such as 2900 or 2.9 m.');
       return;
@@ -94,7 +99,7 @@ function AddFloorDialog({ editor, project, onClose }: { editor: Editor; project:
         </label>
         <div>
           <label className="text-sm font-medium text-ink-soft">
-            <span className="mb-1.5 block">Level ({unit})</span>
+            <span className="mb-1.5 block">Level ({UNIT_LABELS[unit]})</span>
             <input autoComplete="off" className={inputClass} value={typedLevel ?? formatLength(level, unit)} onChange={(event) => { setTypedLevel(event.target.value); }} />
           </label>
           <p className="mt-1.5 text-sm text-ink-soft">

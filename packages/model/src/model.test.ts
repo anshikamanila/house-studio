@@ -1,4 +1,5 @@
 import * as fc from 'fast-check';
+import { BARE_FACE } from './schema.ts';
 import { describe, expect, it } from 'vitest';
 import {
   HISTORY_LIMIT, copyName, copyProject, createProject, findViolations, formatLength, parseLength,
@@ -22,9 +23,9 @@ function withWall(): Project {
   const floor = project.floors[FLOOR];
   if (!floor) throw new Error('missing floor');
   floor.vertices = { vertex_a: { id: 'vertex_a', x: 0, y: 0 }, vertex_b: { id: 'vertex_b', x: 5000, y: 0 } };
-  floor.walls = { wall_a: { id: 'wall_a', startId: 'vertex_a', endId: 'vertex_b', thickness: 200, height: 2700 } };
+  floor.walls = { wall_a: { id: 'wall_a', startId: 'vertex_a', endId: 'vertex_b', thickness: 200, height: 2700, locked: false, left: BARE_FACE, right: BARE_FACE } };
   floor.openings = {
-    opening_a: { id: 'opening_a', wallId: 'wall_a', kind: 'door', offset: 500, width: 900, height: 2100, sill: 0, hinge: 'start', swingSide: 'left' },
+    opening_a: { id: 'opening_a', wallId: 'wall_a', kind: 'door', offset: 500, width: 900, height: 2100, sill: 0, locked: false, materialId: null, hinge: 'start', swingSide: 'left' },
   };
   return project;
 }
@@ -150,12 +151,12 @@ describe('invariants', () => {
     ['missing corner', (f) => { delete f.vertices.vertex_b; }, /missing corner/],
     ['unused corner', (f) => { f.vertices.vertex_c = { id: 'vertex_c', x: 1, y: 1 }; }, /not used/],
     ['short wall', (f) => { f.vertices.vertex_b = { id: 'vertex_b', x: 5, y: 0 }; }, /shorter/],
-    ['duplicate wall', (f) => { f.walls.wall_b = { id: 'wall_b', startId: 'vertex_b', endId: 'vertex_a', thickness: 100, height: 2700 }; }, /same corners/],
+    ['duplicate wall', (f) => { f.walls.wall_b = { id: 'wall_b', startId: 'vertex_b', endId: 'vertex_a', thickness: 100, height: 2700, locked: false, left: BARE_FACE, right: BARE_FACE }; }, /same corners/],
     ['missing host wall', (f) => { f.walls = {}; f.vertices = {}; }, /missing wall/],
-    ['opening too tall', (f) => { f.openings.opening_b = { id: 'opening_b', wallId: 'wall_a', kind: 'window', offset: 2000, width: 1000, height: 1800, sill: 1000 }; }, /higher/],
-    ['overlapping openings', (f) => { f.openings.opening_b = { id: 'opening_b', wallId: 'wall_a', kind: 'window', offset: 1399, width: 1000, height: 1200, sill: 900 }; }, /overlap/],
+    ['opening too tall', (f) => { f.openings.opening_b = { id: 'opening_b', wallId: 'wall_a', kind: 'window', offset: 2000, width: 1000, height: 1800, sill: 1000, locked: false, materialId: null }; }, /higher/],
+    ['overlapping openings', (f) => { f.openings.opening_b = { id: 'opening_b', wallId: 'wall_a', kind: 'window', offset: 1399, width: 1000, height: 1200, sill: 900, locked: false, materialId: null }; }, /overlap/],
     ['missing image', (f) => { f.underlay = { assetId: 'asset_x', origin: { x: 0, y: 0 }, mmPerPixel: 1, rotation: 0, calibrated: false, opacity: 1, visible: true, locked: false }; }, /missing file/],
-    ['wrong key', (f) => { f.rooms.room_a = { id: 'room_b', name: 'A', boundary: [], anchor: { x: 0, y: 0 } }; }, /wrong ID/],
+    ['wrong key', (f) => { f.rooms.room_a = { id: 'room_b', name: 'A', floorFinish: null, ceilingFinish: null, ceilingHeight: null, boundary: [], anchor: { x: 0, y: 0 } }; }, /wrong ID/],
   ])('reports: %s', (_name, change, message) => {
     expect(edit(change).some((text) => message.test(text))).toBe(true);
   });
@@ -177,7 +178,7 @@ describe('units', () => {
   it.each([['2700', 'mm', 2700], ['2.7 m', 'mm', 2700], ['-15cm', 'm', -150], ['.5', 'm', 500], ['2.8', 'm', 2800]] as const)(
     'reads %s in %s', (text, unit, expected) => { expect(parseLength(text, unit)).toBe(expected); },
   );
-  it.each(['', 'abc', '2,800', '1 ft', '1e3', '--2'])('refuses "%s"', (text) => {
+  it.each(['', 'abc', '2,800', '1 yd', '1e3', '--2'])('refuses "%s"', (text) => {
     expect(parseLength(text, 'mm')).toBeNull();
   });
   it('shows and re-reads any stored length exactly', async () => {

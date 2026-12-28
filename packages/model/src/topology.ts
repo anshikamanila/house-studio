@@ -3,10 +3,11 @@ import {
   nearestOnSegment, roundToStore, segmentsCross, subtract, unit, type Point,
 } from '@house/geometry';
 import { current, type Draft } from 'immer';
-import type { OpeningId, RoomId, UniqueSource, VertexId, WallId } from './ids.ts';
+import { remapOrigin } from './finishes.ts';
+import type { GroupId, OpeningId, RoomId, UniqueSource, VertexId, WallId } from './ids.ts';
 import { Refusal } from './refusal.ts';
 import { activeRooms } from './rooms.ts';
-import type { Floor, Opening, Wall } from './schema.ts';
+import { BARE_FACE, type Floor, type Opening, type Wall } from './schema.ts';
 
 export type FloorDraft = Draft<Floor>;
 
@@ -45,7 +46,7 @@ const wallsAt = (floor: FloorDraft, id: VertexId) => Object.values(floor.walls).
 const openingsOn = (floor: FloorDraft, id: WallId) => Object.values(floor.openings).filter((opening) => opening.wallId === id);
 
 /** Adds a wall, connecting it to everything it meets and skipping parts where a wall already stands. */
-export function addWall(ctx: EditContext, floor: FloorDraft, from: Point, to: Point, thickness: number, height: number): number {
+export function addWall(ctx: EditContext, floor: FloorDraft, from: Point, to: Point, thickness: number, height: number): WallId[] {
   if (distance(from, to) < MIN_WALL_LENGTH - EPS_LENGTH) throw new Refusal('invalid-value', `A wall must be at least ${MIN_WALL_LENGTH} mm long.`);
   const startId = vertexAt(ctx, floor, from);
   const endId = vertexAt(ctx, floor, to);
@@ -71,13 +72,13 @@ export function addWall(ctx: EditContext, floor: FloorDraft, from: Point, to: Po
   }
 
   stops.sort((a, b) => a.at - b.at);
-  let added = 0;
+  const added: WallId[] = [];
   stops.forEach((stop, index) => {
     const next = stops[index + 1];
     if (!next || wallsAt(floor, stop.id).some((wall) => wall.startId === next.id || wall.endId === next.id)) return;
     const id: WallId = `wall_${ctx.unique()}`;
-    floor.walls[id] = { id, startId: stop.id, endId: next.id, thickness: roundToStore(thickness), height: roundToStore(height) };
-    added += 1;
+    floor.walls[id] = { id, startId: stop.id, endId: next.id, thickness: roundToStore(thickness), height: roundToStore(height), locked: false, left: BARE_FACE, right: BARE_FACE };
+    added.push(id);
   });
   return added;
 }
@@ -94,8 +95,8 @@ function vertexAt(ctx: EditContext, floor: FloorDraft, point: Point): VertexId {
   return createVertex(ctx, floor, point);
 }
 
-function wallNear(floor: FloorDraft, point: Point, ignore?: VertexId) {
-  const candidates = Object.values(floor.walls).filter((wall) => wall.startId !== ignore && wall.endId !== ignore);
+function wallNear(floor: Floor | FloorDraft, point: Point, ignore?: VertexId, among = Object.values(floor.walls)) {
+  const candidates = among.filter((wall) => wall.startId !== ignore && wall.endId !== ignore);
   return nearest(candidates, (wall) => {
     const { start, end } = ends(floor, wall);
     return nearestOnSegment(point, start, end).gap;
@@ -107,6 +108,8 @@ function createVertex(ctx: EditContext, floor: FloorDraft, point: Point): Vertex
   floor.vertices[id] = { id, ...rounded(point) };
   return id;
 }
+
+const copyOf = <T,>(value: T): T => JSON.parse(JSON.stringify(value)) as T;
 
 /** Splits a wall. The part with the original start keeps the ID; openings go with the part they are in. */
 function splitWall(ctx: EditContext, floor: FloorDraft, wallId: WallId, at: Point | VertexId): VertexId {
@@ -127,7 +130,8 @@ function splitWall(ctx: EditContext, floor: FloorDraft, wallId: WallId, at: Poin
     opening.wallId = id;
     opening.offset = roundToStore(Math.max(0, opening.offset - u));
   }
-  floor.walls[id] = { ...wall, id, startId: vertexId };
+  // Copied, so that a later change to one part does not reach the other.
+  floor.walls[id] = { ...wall, left: copyOf(wall.left), right: copyOf(wall.right), id, startId: vertexId };
   wall.endId = vertexId;
   ctx.lineage.set(id, wallId);
   return vertexId;
@@ -268,10 +272,7 @@ export function joinAt(ctx: EditContext, floor: FloorDraft, id: VertexId) {
     const own = reversed ? removedLength - opening.offset - opening.width : opening.offset;
     opening.offset = roundToStore(Math.max(0, own + (removedFirst ? 0 : keptLength)));
     opening.wallId = kept.id;
-    if (reversed && opening.kind === 'door') {
-      opening.hinge = opening.hinge === 'start' ? 'end' : 'start';
-      opening.swingSide = opening.swingSide === 'left' ? 'right' : 'left';
-    }
+    if (reversed) turnRound(opening);
   }
   const farId = removed.startId === id ? removed.endId : removed.startId;
   if (removedFirst) kept.startId = farId;
@@ -279,6 +280,93 @@ export function joinAt(ctx: EditContext, floor: FloorDraft, id: VertexId) {
   Reflect.deleteProperty(floor.walls, removed.id);
   Reflect.deleteProperty(floor.vertices, id);
   ctx.lineage.set(removed.id, kept.id);
+}
+
+/** Keeps a door's hinge and swing in place when its wall now runs the other way. */
+export function turnRound(opening: Draft<Opening>) {
+  if (opening.kind !== 'door') return;
+  opening.hinge = opening.hinge === 'start' ? 'end' : 'start';
+  opening.swingSide = opening.swingSide === 'left' ? 'right' : 'left';
+}
+
+/** Moves and turns walls together. Walls attached to them follow, and what they land on is joined. */
+export function transformWalls(ctx: EditContext, floor: FloorDraft, wallIds: readonly WallId[], by: Point, angle: number, about: Point) {
+  const plain = current(floor);
+  const moved = new Set<VertexId>();
+  for (const id of wallIds) {
+    const wall = getWall(plain, id);
+    moved.add(wall.startId).add(wall.endId);
+  }
+  const [cos, sin] = [Math.cos(angle), Math.sin(angle)];
+  moveVertices(floor, new Map([...moved].map((id) => {
+    const { x, y } = subtract(getVertex(plain, id), about);
+    return [id, { x: about.x + x * cos - y * sin + by.x, y: about.y + x * sin + y * cos + by.y }];
+  })));
+  weld(ctx, floor, moved, new Set(wallIds));
+}
+
+/** Joins moved corners and walls to the others they now touch, and merges walls that coincide. */
+function weld(ctx: EditContext, floor: FloorDraft, moved: ReadonlySet<VertexId>, movedWalls: ReadonlySet<WallId>) {
+  // Things that moved together keep their distances, so only pairs where one side moved can newly touch.
+  const start = current(floor);
+  const rigid = new Set<WallId>();
+  const touched = new Set<WallId>();
+  for (const wall of Object.values(start.walls)) {
+    if (moved.has(wall.startId) && moved.has(wall.endId)) rigid.add(wall.id);
+    if (moved.has(wall.startId) || moved.has(wall.endId)) touched.add(wall.id);
+  }
+  const isNew = (id: WallId) => !(id in start.walls);
+  const rest = Object.values(start.vertices).filter((vertex) => !moved.has(vertex.id));
+  const landed = [...moved].flatMap((id) => {
+    const vertex = getVertex(floor, id);
+    const target = nearest(rest, (each) => distance(each, vertex), MERGE_DISTANCE);
+    return target ? [[id, target] as const] : [];
+  });
+  moveVertices(floor, new Map(landed));
+  for (const [id, target] of landed) {
+    for (const wall of wallsAt(floor, id)) {
+      if (wall.startId === id) wall.startId = target.id;
+      if (wall.endId === id) wall.endId = target.id;
+    }
+    Reflect.deleteProperty(floor.vertices, id);
+  }
+  // A corner that lies on a wall divides it.
+  let plain = current(floor);
+  const candidates = () => {
+    const walls = Object.values(plain.walls);
+    return { forMoved: walls.filter((wall) => !rigid.has(wall.id) || isNew(wall.id)), forRest: walls.filter((wall) => touched.has(wall.id) || isNew(wall.id)) };
+  };
+  let near = candidates();
+  for (const vertex of Object.values(plain.vertices)) {
+    const find = () => wallNear(plain, vertex, vertex.id, moved.has(vertex.id) ? near.forMoved : near.forRest);
+    for (let hit = find(); hit; hit = find()) {
+      const { start, end } = ends(plain, hit);
+      if (moved.has(vertex.id)) moveVertices(floor, new Map([[vertex.id, nearestOnSegment(vertex, start, end).point]]));
+      splitWall(ctx, floor, hit.id, vertex.id);
+      plain = current(floor);
+      near = candidates();
+    }
+  }
+  const byEnds = new Map<string, Wall>();
+  for (const wall of Object.values(plain.walls)) {
+    const key = [wall.startId, wall.endId].sort().join(' ');
+    const twin = byEnds.get(key);
+    if (!twin) {
+      byEnds.set(key, wall);
+      continue;
+    }
+    const [kept, removed] = movedWalls.has(twin.id) ? [wall, twin] : [twin, wall];
+    const length = lengthOf(floor, kept);
+    for (const opening of openingsOn(floor, removed.id)) {
+      opening.wallId = kept.id;
+      if (removed.startId === kept.startId) continue;
+      opening.offset = roundToStore(Math.max(0, length - opening.offset - opening.width));
+      turnRound(opening);
+    }
+    Reflect.deleteProperty(floor.walls, removed.id);
+    ctx.lineage.set(removed.id, kept.id);
+    byEnds.set(key, kept);
+  }
 }
 
 export function deleteWall(floor: FloorDraft, id: WallId) {
@@ -315,22 +403,30 @@ export function copyWalls(ctx: EditContext, source: Floor, target: Floor, what: 
   for (const wall of Object.values(source.walls)) {
     if (what === 'outer' && !isOuter(wall.id)) continue;
     const id: WallId = `wall_${ctx.unique()}`;
-    target.walls[id] = { ...wall, id, startId: copyVertex(wall.startId), endId: copyVertex(wall.endId) };
+    target.walls[id] = { ...wall, locked: false, id, startId: copyVertex(wall.startId), endId: copyVertex(wall.endId) };
     walls.set(wall.id, id);
   }
   if (what === 'outer') {
     for (const id of vertices.values()) if (canJoinAt(target, id)) joinAt(ctx, target, id);
     return;
   }
+  const openings = new Map<OpeningId, OpeningId>();
   for (const opening of Object.values(source.openings)) {
     const id: OpeningId = `opening_${ctx.unique()}`;
-    target.openings[id] = { ...opening, id, wallId: walls.get(opening.wallId) ?? opening.wallId };
+    openings.set(opening.id, id);
+    target.openings[id] = { ...opening, locked: false, id, wallId: walls.get(opening.wallId) ?? opening.wallId };
   }
   for (const roomId of activeRooms(source).keys()) {
     const room = source.rooms[roomId];
     if (!room) continue;
     const id: RoomId = `room_${ctx.unique()}`;
-    target.rooms[id] = { ...room, id, boundary: room.boundary.map((wall) => walls.get(wall) ?? wall) };
+    const idOf = (wall: WallId) => walls.get(wall);
+    target.rooms[id] = { ...room, id, floorFinish: remapOrigin(room.floorFinish, idOf), ceilingFinish: remapOrigin(room.ceilingFinish, idOf), boundary: room.boundary.map((wall) => walls.get(wall) ?? wall) };
+  }
+  for (const group of Object.values(source.groups)) {
+    const id: GroupId = `group_${ctx.unique()}`;
+    const members = group.members.flatMap((member) => walls.get(member as WallId) ?? openings.get(member as OpeningId) ?? []);
+    target.groups[id] = { ...group, id, members };
   }
 }
 

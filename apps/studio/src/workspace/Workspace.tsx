@@ -1,10 +1,12 @@
 import { MAX_NAME_LENGTH, copyName, copyProject } from '@house/model';
-import { useEffect, useState } from 'react';
+import { Suspense, lazy, useCallback, useDeferredValue, useEffect, useMemo, useState } from 'react';
 import { useStore } from 'zustand';
 import { DASHBOARD, navigate, projectHash, setLeaveGuard } from '../app/router.ts';
 import { describeError, describeSaveProblem, repository, unique } from '../app/services.ts';
 import { Inspector } from '../inspector/Inspector.tsx';
 import { DrawPanel } from '../plan2d/DrawPanel.tsx';
+import { SelectionTools } from '../editing/SelectionTools.tsx';
+import { ShortcutsDialog } from '../editing/ShortcutsDialog.tsx';
 import { createEditor, floorBelow, type Editor, type Tool } from '../plan2d/editor.ts';
 import { readImageFile } from '../plan2d/importImage.ts';
 import { PlanCanvas } from '../plan2d/PlanCanvas.tsx';
@@ -15,10 +17,17 @@ import type { SaveStatus } from '../state/autosave.ts';
 import type { Session } from '../state/session.ts';
 import { Button, Dialog, DialogActions, ErrorText } from '../ui/controls.tsx';
 import { ThemeButton } from '../ui/ThemeButton.tsx';
+import { ImagesContext } from '../materials/images.ts';
+import { useMaterialPhotos } from '../materials/textures.ts';
+import { WallView } from '../wallview/WallView.tsx';
 import { FloorBar } from './FloorBar.tsx';
 import { ToolPalette, toolForKey } from './ToolPalette.tsx';
+import { MaterialsDialog } from './MaterialsDialog.tsx';
 import { VersionsDialog } from './VersionsDialog.tsx';
 import { ViewBar } from './ViewBar.tsx';
+
+/** Loaded when it is first shown, because the 3D code is large. */
+const View3D = lazy(() => import('../view3d/View3D.tsx'));
 
 export function Workspace({ session, onReload }: { session: Session; onReload: () => void }) {
   const { store, autosave } = session;
@@ -32,8 +41,14 @@ export function Workspace({ session, onReload }: { session: Session; onReload: (
   if (!floor) throw new Error('This project has no floor.');
   const { bitmap, missing } = useImage(project.id, floor.underlay?.assetId, session.images);
   const [showVersions, setShowVersions] = useState(false);
+  useMaterialPhotos(project.id, project, session.images);
+  const mode = useStore(editor.store, (state) => state.mode);
+  const face = useStore(editor.store, (state) => state.face);
+  const [showMaterials, setShowMaterials] = useState(false);
+  const [showShortcuts, setShowShortcuts] = useState(false);
   const [leaveTo, setLeaveTo] = useState<string | null>(null);
 
+  useEffect(() => preferences.subscribe(editor.dropHidden), [editor]);
   useEffect(() => { document.title = `${project.name} - House Studio`; }, [project.name]);
 
   useEffect(() => {
@@ -68,17 +83,37 @@ export function Workspace({ session, onReload }: { session: Session; onReload: (
     const onKey = (event: KeyboardEvent) => {
       const inField = event.target instanceof Element && event.target.closest('input:not([type=checkbox], [type=radio], [type=range]), select, textarea, dialog') !== null;
       if (event.key === 'Escape' && !(event.target instanceof Element && event.target.closest('dialog'))) {
-        editor.cancel();
+        // In a field, Escape only undoes what was typed there.
+        if (inField && !(event.target instanceof Element && event.target.closest('form'))) return;
+        editor.escape();
         return;
       }
       // Text fields and dialogs keep the browser's own keys, including undo.
-      if (inField || event.altKey) return;
+      if (inField) return;
+      const arrow = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, 1], ArrowDown: [0, -1] }[event.key];
+      if (arrow?.[0] !== undefined && arrow[1] !== undefined && !event.metaKey && !event.ctrlKey) {
+        if (editor.store.getState().selected.length === 0 || (event.target instanceof Element && event.target.closest('input, [role=menu]'))) return;
+        event.preventDefault();
+        editor.nudge(arrow[0], arrow[1], { shift: event.shiftKey, alt: event.altKey, mod: false });
+        return;
+      }
+      if (event.altKey) return;
       const key = event.key.toLowerCase();
+      const onButton = event.target instanceof Element && event.target.closest('button, a, input') !== null;
+      if (event.key === '?') {
+        event.preventDefault(); // or it would be typed into the list's search box
+        editor.cancel();
+        setShowShortcuts(true);
+        return;
+      }
+      if (!(key === 'enter' && onButton) && editor.key({ key, mod: event.metaKey || event.ctrlKey, shift: event.shiftKey, alt: event.altKey })) {
+        event.preventDefault();
+        return;
+      }
       if (!(event.metaKey || event.ctrlKey)) {
         const tool = toolForKey(key);
         if (tool) editor.setTool(tool);
-        else if (key === 'delete' || key === 'backspace') editor.deleteSelection();
-        else if (key === 'enter' && !(event.target instanceof Element && event.target.closest('button, a, input'))) editor.submitTyped();
+        else if (key === 'enter' && !onButton) editor.submitTyped();
         return;
       }
       if (key !== 'z' && key !== 'y') return;
@@ -91,7 +126,7 @@ export function Workspace({ session, onReload }: { session: Session; onReload: (
     return () => { removeEventListener('keydown', onKey); };
   }, [editor, undo, redo]);
 
-  const onImport = async (file: File) => {
+  const onImport = useCallback(async (file: File) => {
     try {
       const result = await readImageFile(file);
       if (!result.ok) {
@@ -109,7 +144,16 @@ export function Workspace({ session, onReload }: { session: Session; onReload: (
     } catch (error) {
       editor.showNotice(`The image could not be stored (${describeError(error)}).`);
     }
-  };
+  }, [editor, floorId, project.id, session.images]);
+
+  // While something is dragged, the plan is drawn first and the panel follows as time allows.
+  // At any other time the panel must be up to date at once, or a clicked checkbox would jump back.
+  const latest = useDeferredValue(shown);
+  const settled = shown !== project && latest.floors[floorId] ? latest : shown;
+  const inspector = useMemo(() => {
+    const settledFloor = settled.floors[floorId];
+    return settledFloor && <Inspector editor={editor} project={settled} floor={settledFloor} imageMissing={missing} onImport={onImport} />;
+  }, [editor, settled, floorId, missing, onImport]);
 
   const discardAndGo = (action: () => void) => {
     setLeaveGuard({ canLeave: () => true, onBlocked: () => undefined });
@@ -124,6 +168,8 @@ export function Workspace({ session, onReload }: { session: Session; onReload: (
         <h1 className="min-w-0 truncate text-lg font-semibold">{project.name}</h1>
         <SaveIndicator status={save} onRetry={() => void autosave.flush()} />
         <div className="ml-auto flex items-center gap-1">
+          <Button variant="quiet" title="?" onClick={() => { editor.cancel(); setShowShortcuts(true); }}>Shortcuts</Button>
+          <Button variant="quiet" onClick={() => { editor.cancel(); setShowMaterials(true); }}>Materials</Button>
           <Button variant="quiet" onClick={() => { editor.cancel(); setShowVersions(true); }}>Versions</Button>
           <Button variant="quiet" disabled={history.past.length === 0} onClick={undo} title="Ctrl+Z or ⌘Z">Undo</Button>
           <Button variant="quiet" disabled={history.future.length === 0} onClick={redo} title="Ctrl+Shift+Z or ⇧⌘Z">Redo</Button>
@@ -136,16 +182,33 @@ export function Workspace({ session, onReload }: { session: Session; onReload: (
         <ToolPalette editor={editor} />
         <main className="flex min-w-0 flex-1 flex-col">
           <FloorBar editor={editor} project={shown} floorId={floorId} />
-          <div className="relative min-h-0 flex-1">
-            <PlanCanvas editor={editor} project={shown} floor={floor} image={bitmap} />
-            <DrawPanel editor={editor} unit={shown.settings.displayUnit} />
-            <Hint editor={editor} empty={Object.keys(floor.walls).length === 0 && !floor.underlay} />
+          <div data-views className="relative min-h-0 flex-1">
+            <div className="absolute inset-0 flex">
+              {(mode === 'plan' || mode === 'split') && (
+                <div className="relative min-w-0 flex-1">
+                  <PlanCanvas editor={editor} project={shown} floor={floor} image={bitmap} />
+                  <DrawPanel editor={editor} unit={shown.settings.displayUnit} />
+                </div>
+              )}
+              {(mode === '3d' || mode === 'split') && (
+                <div className={`min-w-0 flex-1 ${mode === 'split' ? 'border-l border-rule' : ''}`}>
+                  <Suspense fallback={<p role="status" className="p-8 text-ink-soft">Opening the 3D view…</p>}>
+                    <View3D editor={editor} project={shown} base={project} floor={floor} />
+                  </Suspense>
+                </div>
+              )}
+              {mode === 'wall' && face && <div className="min-w-0 flex-1"><WallView editor={editor} project={shown} base={project} floor={floor} face={face} /></div>}
+            </div>
+            <SelectionTools editor={editor} project={shown} floor={floor} />
+            <Hint editor={editor} onUndo={undo} empty={Object.keys(floor.walls).length === 0 && !floor.underlay} />
           </div>
         </main>
-        <Inspector editor={editor} project={shown} floor={floor} imageMissing={missing} onImport={onImport} />
+        <ImagesContext value={session.images}>{inspector}</ImagesContext>
       </div>
       <ViewBar editor={editor} floor={floor} hasBelow={floorBelow(shown, floorId) !== null} unit={shown.settings.displayUnit} />
 
+      {showMaterials && <MaterialsDialog editor={editor} project={project} onClose={() => { setShowMaterials(false); }} />}
+      {showShortcuts && <ShortcutsDialog onClose={() => { setShowShortcuts(false); }} />}
       {showVersions && save.state !== 'conflict' && <VersionsDialog session={session} editor={editor} onClose={() => { setShowVersions(false); }} />}
       {save.state === 'conflict' && (
         <ConflictDialog session={session} deleted={save.current === null} onReload={() => { discardAndGo(onReload); }} onLeave={(to) => { discardAndGo(() => { navigate(to); }); }} />
@@ -187,20 +250,37 @@ const HINTS: Partial<Record<Tool, string>> = {
   room: 'Drag, or click two opposite corners. Type a size to set it exactly.',
   door: 'Click a wall to place a door.',
   window: 'Click a wall to place a window.',
+  measure: 'Click two points to measure between them.',
+  tiles: 'Click a room to tile its floor, or a wall to tile that side of it.',
+  paint: 'Click a room, a wall, a door or a window to choose its finish.',
   calibrate: 'Click two points on the image that are a known distance apart.',
 };
 
 /** Says why something was refused, or how to use the current tool. */
-function Hint({ editor, empty }: { editor: Editor; empty: boolean }) {
+function Hint({ editor, empty, onUndo }: { editor: Editor; empty: boolean; onUndo: () => void }) {
+  const message = useStore(editor.store, (state) => state.message);
+  useEffect(() => {
+    if (!message) return;
+    const timer = setTimeout(() => { editor.store.setState({ message: null }); }, 10_000);
+    return () => { clearTimeout(timer); };
+  }, [message, editor]);
   const notice = useStore(editor.store, (state) => state.notice);
   const tool = useStore(editor.store, (state) => state.tool);
-  const drawing = useStore(editor.store, (state) => state.draft?.kind === 'wall' || state.draft?.kind === 'room');
-  const hint = drawing ? undefined : HINTS[tool] ?? (empty ? 'Choose Wall or Room to start drawing, or import a plan image to trace.' : undefined);
+  const chosen = useStore(editor.store, (state) => (state.tool === 'tiles' || state.tool === 'paint') && state.selected.length > 0);
+  const drawing = useStore(editor.store, (state) => state.draft?.kind === 'wall' || state.draft?.kind === 'room' || state.draft?.kind === 'measure');
+  const hint = drawing || chosen ? undefined : HINTS[tool] ?? (empty ? 'Choose Wall or Room to start drawing, or import a plan image to trace.' : undefined);
   const box = 'pointer-events-none absolute bottom-4 left-1/2 w-max max-w-[calc(100%-2rem)] -translate-x-1/2 rounded border bg-sheet px-4 py-2';
   return (
     <>
       <div role="alert">{notice?.message && <p className={`${box} border-danger font-medium text-danger`}>{notice.message}</p>}</div>
-      {!notice?.message && hint && <p className={`${box} border-rule text-ink-soft`}>{hint}</p>}
+      <div role="status">
+        {!notice?.message && message && (
+          <p className="absolute bottom-4 left-1/2 flex w-max max-w-[calc(100%-2rem)] -translate-x-1/2 items-center gap-3 rounded border border-control-line bg-sheet py-1 pr-1 pl-4">
+            {message.text}<Button variant="quiet" className="text-action" onClick={onUndo}>Undo</Button>
+          </p>
+        )}
+      </div>
+      {!notice?.message && !message && hint && <p className={`${box} border-rule text-ink-soft`}>{hint}</p>}
     </>
   );
 }

@@ -15,14 +15,17 @@ export function createProject(input: { name: string; now: Date; unique: UniqueSo
         id: floorId,
         name: 'Ground floor',
         elevation: 0,
+        ceilingHeight: 2700,
         vertices: {},
         walls: {},
         openings: {},
         rooms: {},
+        groups: {},
         underlay: null,
       },
     },
     assets: {},
+    materials: {},
   };
 }
 

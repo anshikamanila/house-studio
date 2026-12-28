@@ -58,7 +58,7 @@ test.describe('drawing', () => {
     await page.mouse.move(...(await planPoints(page))(8000, 2000));
     await page.getByLabel('Clear width (mm)').fill('4800');
     await page.getByLabel('Clear depth (mm)').fill('3.8 m');
-    await page.getByRole('button', { name: 'Add room' }).click();
+    await page.getByRole('button', { name: 'Add room', exact: true }).click();
     await expect(summary(page)).toHaveText('8 walls, 0 openings, 2 rooms');
     expect(await netAreas(page)).toEqual([18.24, 7.84]);
   });
@@ -155,6 +155,8 @@ test.describe('editing', () => {
     await setField(page, 'Room name', 'Study');
     await clickAt(page, [2500, 0]);
     await page.keyboard.press('Delete');
+    await expect(page.getByRole('dialog', { name: 'Delete 1 wall?' })).toContainText('Study will no longer be enclosed.');
+    await page.getByRole('dialog').getByRole('button', { name: 'Delete' }).click();
     await expect(summary(page)).toHaveText('3 walls, 0 openings, 0 rooms');
     await tool(page, 'Wall');
     await clickAt(page, [0, 0], [5000, 0]);

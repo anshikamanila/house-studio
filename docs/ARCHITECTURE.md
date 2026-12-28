@@ -38,26 +38,34 @@ house-studio/
 │       │   ├── dashboard/
 │       │   ├── workspace/    page layout, tool palette, view bar
 │       │   ├── inspector/    property panels
-│       │   ├── plan2d/       editor (tools), drawing, input, view transform
+│       │   ├── editing/      selection toolbar, menu, bin, dialogs for typed rooms and shortcuts
+│       │   ├── plan2d/       editor (tools), drawing, dimensions, input, view transform
+│       │   ├── view3d/       the 3D view and walkthrough (`Stage` drives three.js), loaded only when opened
+│       │   ├── wallview/     straight-on wall view
+│       │   ├── materials/    drawn textures, painting finishes on a 2D canvas, material dialog
 │       │   ├── state/        Zustand stores, autosave
 │       │   └── ui/           shared controls
 │       └── e2e/              Playwright tests
 └── packages/
-    ├── geometry/             pure maths; no dependencies
+    ├── geometry/             pure maths; no dependencies except `earcut`
     ├── model/                schema, commands, history, migrations
+    ├── interaction/          selection, edit plans and the action list, shared by every view
+    ├── finishes/             starter materials, surfaces and their areas, tile layouts, quantities
+    ├── scene3d/              walls, surfaces and door parts as plain mesh data; walking and collision
     └── persistence/          repository interface and implementations
 ```
 
-Created when their phase begins, not as empty stubs: `packages/interaction` (Phase 3), `packages/scene3d` (4), `packages/quantities` (7), `packages/tiles` (8), `packages/furniture` and `packages/library` (9; the library interface and its material source in 7), `packages/ai` (12). `scene3d` holds pure mesh-data builders; the React Three Fiber components stay in the app.
+Created when their phase begins, not as empty stubs: `packages/furniture` and `packages/library` (9), `packages/ai` (12). Quantities and tiles were planned as packages of their own. They became part of `finishes`, because both start from the same surfaces.
 
 ### Dependency rules
 
 | Package | May import |
 | --- | --- |
-| geometry | nothing |
+| geometry | earcut |
 | model | geometry, zod, immer |
 | persistence | model, idb |
-| interaction, scene3d, tiles, furniture, quantities | geometry, model |
+| interaction, finishes, furniture | geometry, model |
+| scene3d | geometry, model, finishes |
 | library | model, idb |
 | ai | model, furniture |
 | apps/studio | everything |
@@ -72,7 +80,8 @@ Versions were checked against the npm registry on 2026-12-27.
 | --- | --- | --- |
 | Package manager | npm workspaces | npm 11 is installed; pnpm is not, and nothing here needs it |
 | Language | TypeScript **6.0.3**, strict | `typescript-eslint` 8.77 supports TypeScript below 6.1 only, so the current 7.1 release would lose type-aware lint. Revisit when it adds support |
-| UI | React 19.3, Vite 8, Tailwind 4 | As briefed. React Three Fiber 9.8 accepts React below 19.4, so React is held at 19.3 |
+| UI | React 19.3, Vite 8, Tailwind 4 | As briefed |
+| 3D | three.js 0.188, driven by one plain class, `Stage` | React Three Fiber was in the brief. It was tried and removed: the scene is rebuilt from the project per entity and redrawn on demand, which needs no component tree |
 | 2D | Konva 10, react-konva 19 | As briefed |
 | State | Zustand 5 | As briefed |
 | Immutable updates | Immer | Produces forward and inverse patches, which gives undo without hand-written inverses |
@@ -80,7 +89,7 @@ Versions were checked against the npm registry on 2026-12-27.
 | Storage | IndexedDB through `idb` | Small typed wrapper. The repository interface hides it |
 | Tests | Vitest, fast-check, fake-indexeddb, Playwright | Unit, property-based, storage and browser tests |
 
-Wall joins, face detection and offsets are written in-house: the operations are small, and we need control over tolerance and entity identity. General polygon clipping, needed for tiles in Phase 8 and possibly for cut-outs in Phase 6, will use a tested library chosen then.
+Wall joins, face detection and offsets are written in-house: the operations are small, and we need control over tolerance and entity identity. General polygon clipping, was not needed for tiles: every tile is convex, so `geometry/tiles.ts` clips it against convex parts of the surface. Cut-outs in Phase 6 may still need a library.
 
 ## 4. State
 
@@ -134,7 +143,7 @@ Derived data is not saved. The dashboard thumbnail is the exception: it is a cac
 
 ## 7a. Selection and direct editing in every view
 
-Phase 3 moves selection and dragging out of the 2D editor into `packages/interaction`, before a second view exists. Each view supplies two things: what is under a point, and what is inside a box. Everything else is shared.
+`packages/interaction` holds selection and editing, so that the 2D plan and later views share them. Each view supplies two things: what is under a point, and what is inside a box. Everything else is shared.
 
 | Shared | Supplied by each view |
 | --- | --- |
@@ -143,7 +152,10 @@ Phase 3 moves selection and dragging out of the 2D editor into `packages/interac
 | Snapping, typed values, preview, commit as one command | Drawing of highlights, handles and guides |
 | Action list for the menu, toolbar and shortcuts | Where the menu opens |
 
-- **One action list.** Each action has a name, a shortcut, a rule for when it applies and a command. The right-click menu, the toolbar beside the selection, the keyboard and the shortcut list all read it, so they cannot disagree.
+- **Plans.** An edit such as move, turn, duplicate, align or delete is worked out as a plan: a list of ordinary commands, or a reason why not. Dragging, typing, arrow keys and menus run the same plan as one `batch`. The 2D editor still turns pointer positions into those plans and does the snapping; Phase 4 should share more of this only where the 3D view needs it.
+- **Copies** are stored as fragments: walls, openings, room names and groups without IDs. A fragment can be placed any number of times, on any floor.
+- **Dimensions on the plan** come from one list (`plan2d/dimensions.ts`) that is used for drawing, for clicking, and for the command that a typed number runs.
+- **One action list.** Each action has a name, a shortcut, a rule for when it applies and a command. The right-click menu, the toolbar above the plan, the keyboard and the shortcut list all read it, so they cannot disagree.
 - **Gesture ownership.** A press belongs to one gesture until release. Pressing an item or handle edits, and the camera cannot move. Pressing empty space draws a selection box. Space-drag, middle-drag and two-finger scroll move the view. In 3D, orbiting uses right-drag or its own tool.
 - **Click or drag.** Moving less than 4 pixels is a click, so clicking never nudges an item. The hit area is at least 8 pixels from the pointer for small items, and the nearest one wins.
 - **Highlights** are outlines. They never tint a surface, so materials stay visible.
@@ -152,9 +164,11 @@ Phase 3 moves selection and dragging out of the 2D editor into `packages/interac
 ## 7b. 3D, elevation and walkthrough
 
 - `scene3d` turns derived geometry into plain vertex data. Only changed entities are rebuilt.
+- `Stage` is the only code that touches three.js. It draws a frame when something changes, not all the time. The camera place is kept for each open project, so leaving 3D and coming back shows the same view.
 - `WallRun` groups connected walls in one line that share a face, so a wall divided by partitions reads as one elevation. Its coordinates convert exactly to each wall's own u.
-- Elevation is a 2D canvas with an orthographic transform, not a 3D view with a fixed camera. It uses the same shared selection code and exact measurements as the plan. The 3D camera turns to face the wall first, then the elevation replaces it.
+- Elevation is a 2D canvas with an orthographic transform, not a 3D view with a fixed camera. It uses the same shared selection code and exact measurements as the plan. The 3D camera turns to face the wall first, then the elevation replaces it. The interface calls it the wall view.
 - 2D Plan, 3D Editor and Virtual Mode are three modes of one open project. Virtual Mode does not edit the design. It may open doors, switch lights and save viewpoints.
+- Finishes are painted by one function on every 2D canvas (`materials/paint.ts`) and by `surfaceMesh` in 3D. Both take their pieces from `layoutOf`, so a cut tile is the same everywhere.
 - Real-time views use Three.js physically based materials. High-quality stills are a separate job that reads the same scene. Phase 10 measures a path tracer in the browser before any paid render service is considered.
 
 ## 8. Persistence

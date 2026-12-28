@@ -9,8 +9,11 @@ const npm = (name) => `node_modules/${name}/`;
 
 module.exports = {
   forbidden: [
-    only('geometry', []),
+    only('geometry', [npm('earcut')]),
     only('model', ['^packages/geometry/', npm('zod'), npm('immer')]),
+    only('interaction', ['^packages/geometry/', '^packages/model/']),
+    only('finishes', ['^packages/geometry/', '^packages/model/']),
+    only('scene3d', ['^packages/geometry/', '^packages/model/', '^packages/finishes/']),
     only('persistence', ['^packages/model/', npm('idb')]),
     { name: 'no-cycles', severity: 'error', from: {}, to: { circular: true } },
     { name: 'packages-not-app', severity: 'error', from: { path: '^packages/' }, to: { path: '^apps/' } },
