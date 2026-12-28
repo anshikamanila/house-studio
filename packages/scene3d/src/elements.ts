@@ -12,6 +12,7 @@ export interface ElementMesh { flat: Mesh; sides: Mesh }
 export function elementMesh(floor: Floor, element: Element, holes: readonly Point[][], cut = Infinity): ElementMesh {
   const [flat, sides] = [newMesh(), newMesh()];
   switch (element.kind) {
+    case 'item': break; // drawn from its own parts, in items.ts
     case 'column': addPrism(sides, columnRing(element), element.base, Math.min(cut, columnTop(floor, element))); break;
     case 'beam': {
       const top = beamTop(floor, element);

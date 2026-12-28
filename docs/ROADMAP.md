@@ -384,3 +384,38 @@ At the end of the phase, 408 unit tests and 157 browser tests pass.
 - Timber and metal frames stand 8 mm in front of the wall faces so that they can be seen.
 - While walking, low partitions stop a person even where they could step over.
 - The elements stand on the plan and in 3D. The wall view shows partitions, doors, windows and cut-outs, but not columns, beams or stairs in front of the wall.
+
+### Phase 9: furniture and library
+
+Built: 145 starter items (beds, mattresses, pillows, chests, drawers, floor boxes, drawers in platforms, seating, tables, kitchen, bathroom, air conditioners, vents, lights, electrics and plumbing), all with editable sizes; placing on floors, walls, ceilings, cut-outs and other items; a cabinet editor; finishes by part; a personal library; GLB, glTF and OBJ import; warnings for collisions, door and drawer clearance and walking width. Items show on the plan, in 3D and in the wall view.
+
+AT-911, with 10,000 items in Chromium on the development Mac: the longest frame was 18 ms while scrolling and 18 ms while typing a search, with 12 cards drawn.
+
+Working out one step of dragging 512 items without furniture: median 4.4 ms, 95th percentile 6.2 ms.
+
+Limitations:
+
+- There are no layers made by the user (part of 9.7) and no external library source (9.8).
+- Models compressed with Draco, or with KTX2 textures, are refused with a reason.
+- An imported model shows as its outline on the plan and as a box in the wall view. Its inside cannot be edited.
+- "Cut low" in 3D does not cut tall furniture.
+- An item on a wall stays on that wall while it is dragged in 3D.
+- Lights in the library give no light until Phase 10.
+- 3D speed has not been measured with a furnished plan. AT-1006 covers it.
+- With software drawing, an empty room takes 1.7 s to open in 3D, and 3.5 s with four browsers at once. It was not compared with the version before this phase, so a slowdown from this phase is not ruled out.
+
+At the end of the phase, 765 unit tests pass. Of 187 browser tests, one 3D test failed at times because it allowed only 4 s for opening. It now allows 12 s.
+
+### After Phase 9: bare ceilings, beams and decoration
+
+Asked for by the user on 2026-12-28, before Phase 10:
+
+- Any item can go on the bare ceiling, a wall, a beam or the floor. "Put it on" in the library chooses before placing, and "It is on" in the properties moves an item that is already there. The tool that draws a lowered ceiling is now called "False ceiling", because "Ceiling" made it look as if one was needed.
+- Items attach to either side of a beam or underneath it (schema version 6). They move, copy and are deleted with the beam. Three beam vents were added, and a wall vent goes on a beam when it is put on one. A vent turns to face the room.
+- 51 more items, 196 in all: vases, plants, books, clocks, mirrors, pictures, candles, a fireplace, a piano, chandeliers and others. The library can be filtered by where things go.
+
+Limitations:
+
+- An item on a beam can stick out past the beam's end or edges. Only its middle has to be on the beam.
+- The hands of a clock do not move, and the pictures in frames are plain colours.
+- The wall view does not show items on beams as attached to the wall, even where the beam runs along it.

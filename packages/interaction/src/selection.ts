@@ -1,5 +1,5 @@
 import { boxHolds, boxTouches, deriveFloor, hitTest, insideRings, type Bounds, type Point } from '@house/geometry';
-import { activeRooms, areaRings, footprintOf, type Element, type ElementId, type Floor, type OpeningId, type RoomId, type VertexId, type WallId } from '@house/model';
+import { activeRooms, areaRings, footprintOf, itemBase, itemGroup, type Element, type ElementId, type Floor, type OpeningId, type RoomId, type VertexId, type WallId } from '@house/model';
 
 export type Selection =
   | { kind: 'wall'; id: WallId }
@@ -9,7 +9,7 @@ export type Selection =
   | { kind: 'room'; id: RoomId }
   | { kind: 'image' };
 
-export const CATEGORIES = ['walls', 'doors', 'windows', 'cutouts', 'elements', 'ceilings', 'rooms', 'image'] as const;
+export const CATEGORIES = ['walls', 'doors', 'windows', 'cutouts', 'elements', 'ceilings', 'furniture', 'services', 'rooms', 'image'] as const;
 export type Category = (typeof CATEGORIES)[number];
 /** Which kinds of thing can be selected. */
 export type SelectionFilter = Readonly<Record<Category, boolean>>;
@@ -18,7 +18,7 @@ export const keyOf = (item: Selection) => (item.kind === 'image' ? 'image' : ite
 export const includes = (list: readonly Selection[], item: Selection) => list.some((each) => keyOf(each) === keyOf(item));
 
 const OPENINGS = { door: 'doors', window: 'windows', cutout: 'cutouts' } as const;
-const categoryOfElement = (element: Pick<Element, 'kind'> | undefined) => (element?.kind === 'ceiling' ? 'ceilings' : 'elements');
+export const categoryOfElement = (element: Element | undefined): Category => (element?.kind === 'ceiling' ? 'ceilings' : element?.kind === 'item' ? itemGroup(element.spec) : 'elements');
 
 export function categoryOf(floor: Floor, item: Selection): Category {
   switch (item.kind) {
@@ -54,16 +54,20 @@ export function itemsAt(floor: Floor, point: Point, tolerance: number, filter: S
   const under = Object.values(floor.elements).filter((element) => {
     if ('outline' in element) return insideRings(point, areaRings(floor, element.outline) ?? []);
     return insideRings(point, [footprintOf(floor, element)]);
-  }).sort((a, b) => ORDER.indexOf(a.kind) - ORDER.indexOf(b.kind));
+  }).map((element) => ({ element, top: element.kind === 'item' ? itemBase(floor, element) + element.size.height : 0 }))
+    // The highest item is the one that is seen.
+    .sort((a, b) => ORDER.indexOf(a.element.kind) - ORDER.indexOf(b.element.kind) || b.top - a.top).map(({ element }) => element);
   const pick = (test: (element: Element) => boolean) => under.filter(test).map((element): Selection => ({ kind: 'element', id: element.id }));
   const follows = (element: Element) => 'outline' in element && element.outline.kind === 'room';
   const area = (element: Element) => 'outline' in element && !follows(element);
   const of = (...kinds: Selection['kind'][]) => hits.filter((item) => kinds.includes(item.kind));
   // What covers a whole room comes after the room, or the room could not be chosen with one click.
-  return [...of('vertex', 'opening'), ...pick((element) => !('outline' in element)), ...of('wall'), ...pick(area), ...of('room'), ...pick(follows)]
-    .filter((item) => filter[categoryOf(floor, item)]);
+  // A rug is chosen after the wall beside it.
+  const low = under.filter((element) => element.kind === 'item' && element.size.height < 30 && element.place.on === 'floor');
+  return [...of('vertex'), ...pick((element) => element.kind === 'item' && element.place.on !== 'floor' && element.place.on !== 'item'), ...of('opening'), ...pick((element) => !('outline' in element) && !low.includes(element)), ...of('wall'), ...pick((element) => low.includes(element)), ...pick(area), ...of('room'), ...pick(follows)]
+    .filter((item, index, all) => filter[categoryOf(floor, item)] && all.findIndex((each) => keyOf(each) === keyOf(item)) === index);
 }
-const ORDER: readonly Element['kind'][] = ['column', 'beam', 'stair', 'platform', 'ceiling'];
+const ORDER: readonly Element['kind'][] = ['item', 'column', 'beam', 'stair', 'platform', 'ceiling'];
 
 /** The item to choose when the same place is clicked again: the next one down, then back to the first. */
 export function nextUnder(items: readonly Selection[], current: Selection | null): Selection | null {

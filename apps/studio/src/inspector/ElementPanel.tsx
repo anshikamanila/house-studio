@@ -6,6 +6,7 @@ import {
 } from '@house/model';
 import { Button, CommitField } from '../ui/controls.tsx';
 import { Change, Choice, Fact, LengthFact, LengthField, NumberField, Section, Tick, type PanelProps } from './fields.tsx';
+import { ItemDetails } from './ItemPanel.tsx';
 import { PositionSection } from './PositionSection.tsx';
 
 type Props<K extends Element['kind']> = PanelProps & { element: ElementOf<K>; set: (element: Element) => string | null };
@@ -33,11 +34,12 @@ export function ElementPanel({ id, ...props }: PanelProps & { id: ElementId }) {
       case 'ceiling': return <CeilingDetails {...props} element={element} set={set} />;
       case 'column': return <ColumnDetails {...props} element={element} set={set} />;
       case 'beam': return <BeamDetails {...props} element={element} set={set} />;
+      case 'item': return <ItemDetails {...props} item={element} set={set} />;
       case 'stair': return <StairDetails {...props} element={element} set={set} />;
     }
   }
 }
-const NOUNS: Readonly<Record<Element['kind'], string>> = { platform: 'platform', ceiling: 'ceiling', column: 'column', beam: 'beam', stair: 'stairs' };
+const NOUNS: Readonly<Record<Element['kind'], string>> = { platform: 'platform', ceiling: 'ceiling', column: 'column', beam: 'beam', stair: 'stairs', item: 'item' };
 const tidy = (mm: number) => Math.round(mm * 100) / 100;
 
 /** The size of an outline, typed for a rectangle, and its area. */

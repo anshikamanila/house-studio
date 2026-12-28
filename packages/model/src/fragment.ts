@@ -2,6 +2,8 @@ import { EPS_LENGTH, MERGE_DISTANCE, along, cross, deriveFloor, deriveStructure,
 import { current } from 'immer';
 import { z } from 'zod';
 import { copyName } from './create.ts';
+import { freeAt, itemFrame, type Remap } from './items.ts';
+import { attachAgain, floorAt, itemBase } from './levels.ts';
 import { areaRings, placeElement } from './elements.ts';
 import { remapElement, remapOrigin } from './finishes.ts';
 import { materialId, type ElementId, type GroupId, type OpeningId, type RoomId, type WallId } from './ids.ts';
@@ -22,8 +24,10 @@ export const fragmentSchema = z.strictObject({
     at: point, direction: point, kind: z.enum(['door', 'window', 'cutout']), width: size, height: size, sill: z.number().min(0),
     hinge: z.enum(['start', 'end']), swingSide: z.enum(['left', 'right']), materialId: materialId.nullable(), spec: z.union([doorSchema, windowSchema, cutoutSchema]),
   })),
-  /** A room is known by its place in the list, as `room_0`. */
+  /** What they are attached to is known by its place in its list, as `room_0`, `wall_0` or `element_0`. */
   elements: z.array(elementSchema),
+  /** Items copied without what they were attached to. They look for something like it where they are put. */
+  loose: z.array(z.strictObject({ element: place, was: z.enum(['wall', 'opening', 'item', 'beam']) })).optional(),
   rooms: z.array(z.strictObject({ name: z.string().nullable(), at: point, floorFinish: finishSchema.nullable(), ceilingFinish: finishSchema.nullable(), ceilingHeight: size.nullable() })),
   groups: z.array(z.strictObject({ name: z.string(), walls: z.array(place), openings: z.array(place), elements: z.array(place) })),
 });
@@ -39,7 +43,18 @@ export function copyFragment(floor: Floor, wallIds: readonly WallId[], elementId
   const openings = Object.values(floor.openings).filter((opening) => own.has(opening.wallId));
   const rooms = [...activeRooms(floor)].filter(([id, room]) => floor.rooms[id] && room.boundary.every((each) => own.has(each)));
   const wallOf = (wall: WallId): WallId | undefined => (own.has(wall) ? `wall_${walls.indexOf(wall)}` : undefined);
+  const placeIn = (list: readonly { id: string }[], id: string) => {
+    const at = list.findIndex((each) => each.id === id);
+    return at < 0 ? undefined : at;
+  };
+  const ids: Remap = {
+    room: () => undefined, wall: wallOf,
+    opening: (id) => (placeIn(openings, id) === undefined ? undefined : `opening_${placeIn(openings, id)}`),
+    element: (id) => (placeIn(elements, id) === undefined ? undefined : `element_${placeIn(elements, id)}`),
+  };
+  const loose: NonNullable<Fragment['loose']> = [];
   return {
+    loose,
     walls: walls.flatMap((id) => {
       const [wall, stored] = [derived.walls.get(id), floor.walls[id]];
       return wall && stored ? [{ from: { x: wall.start.x, y: wall.start.y }, to: { x: wall.end.x, y: wall.end.y }, thickness: stored.thickness, height: stored.height, left: stored.left, right: stored.right, ...buildOf(stored) }] : [];
@@ -56,13 +71,21 @@ export function copyFragment(floor: Floor, wallIds: readonly WallId[], elementId
       if (!record) return [];
       return [{ name: DEFAULT_ROOM_NAME.test(record.name) ? null : record.name, at: { x: room.label.x, y: room.label.y }, ...remapped(finishesOf(record), wallOf) }];
     }),
-    elements: elements.flatMap((element) => {
+    elements: elements.flatMap((element, index) => {
+      if (element.kind === 'item') {
+        const copy = remapElement(element, ids);
+        const frame = itemFrame(floor, element);
+        const { on } = element.place;
+        if (copy || !frame || on === 'floor' || on === 'ceiling') return copy ?? element;
+        loose.push({ element: index, was: on });
+        return { ...element, place: { on: 'floor' as const, ...freeAt(frame), height: roundToStore(itemBase(floor, element) - floorAt(floor, frame.at)) } };
+      }
       const at = 'outline' in element && element.outline.kind === 'room' ? element.outline.roomId : null;
       const place = rooms.findIndex(([id]) => id === at);
       const ring = 'outline' in element && place < 0 ? areaRings(floor, element.outline)?.[0] : undefined;
       // Without its room, an element that covered one keeps the shape it has now.
       const free = 'outline' in element && ring ? { ...element, outline: { kind: 'polygon' as const, points: ring.map(({ x, y }) => ({ x, y })) } } : element;
-      return remapElement(free, () => (place < 0 ? undefined : `room_${place}`), wallOf) ?? [];
+      return remapElement(free, { ...ids, room: () => (place < 0 ? undefined : `room_${place}`) }) ?? [];
     }),
     groups: Object.values(floor.groups).flatMap(({ name, members }) => {
       const group = { name, walls: members.map((id) => walls.indexOf(id as WallId)).filter((at) => at >= 0), openings: members.map((id) => openings.findIndex((each) => each.id === id)).filter((at) => at >= 0), elements: members.map((id) => elements.findIndex((each) => each.id === id)).filter((at) => at >= 0) };
@@ -107,13 +130,25 @@ export function addFragment(ctx: EditContext, floor: FloorDraft, fragment: Fragm
     floor.rooms[id] = { id, name: kept, ...remapped(finishes, wallOf), boundary: room.boundary as WallId[], anchor: { x: room.label.x, y: room.label.y } };
   }
 
-  const elements = fragment.elements.map((element) => {
-    const id: ElementId = `element_${ctx.unique()}`;
-    const copy = remapElement(element, (room) => made[Number(room.slice('room_'.length))], wallOf);
-    if (!copy) return undefined;
-    floor.elements[id] = { ...placeElement(copy, by, 0, { x: 0, y: 0 }), id, locked: false };
+  const ids = fragment.elements.map((): ElementId => `element_${ctx.unique()}`);
+  const at = (id: string) => Number(id.slice(id.lastIndexOf('_') + 1));
+  const itemNames = new Set(Object.values(plain.elements).map((element) => element.name));
+  const elements = fragment.elements.map((element, index) => {
+    const id = ids[index];
+    const copy = remapElement(element, { room: (each) => made[at(each)], wall: wallOf, opening: (each) => openings[at(each)], element: (each) => ids[at(each)] });
+    if (!copy || !id) return undefined;
+    const next = { ...placeElement(copy, by, 0, { x: 0, y: 0 }), id, locked: false };
+    if (next.kind === 'item') next.name = freeName(next.name, itemNames);
+    itemNames.add(next.name);
+    floor.elements[id] = next;
     return id;
   });
+  for (const { element, was } of fragment.loose ?? []) {
+    const id = elements[element];
+    const now = current(floor);
+    const item = id && now.elements[id];
+    if (id && item?.kind === 'item') floor.elements[id] = attachAgain(now, item, was);
+  }
 
   for (const group of fragment.groups) {
     const members = [...group.walls.flatMap((at) => walls[at] ?? []), ...group.openings.flatMap((at) => openings[at] ?? []), ...group.elements.flatMap((at) => elements[at] ?? [])];
@@ -121,6 +156,15 @@ export function addFragment(ctx: EditContext, floor: FloorDraft, fragment: Fragm
     const id: GroupId = `group_${ctx.unique()}`;
     floor.groups[id] = { id, name: group.name, members };
   }
+}
+
+/** "Chair 2" becomes "Chair 3" beside one that has that name. */
+export function freeName(name: string, taken: ReadonlySet<string>): string {
+  const base = name.replace(/ \d+$/, '');
+  if (base.length + 5 > MAX_NAME_LENGTH) return name;
+  let number = 1;
+  while (taken.has(`${base} ${number}`)) number += 1;
+  return `${base} ${number}`;
 }
 
 /** Puts an opening together, so that its details always belong to its kind. */

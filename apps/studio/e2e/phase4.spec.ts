@@ -11,7 +11,8 @@ const fact = (page: Page, label: string) => page.getByTestId('tile-count').getBy
 
 /** The 3D picture once it has stopped changing. */
 async function still(page: Page) {
-  await expect(scene(page)).toBeVisible();
+  // With four browsers drawing in software at once, opening takes about 3.5 s, and 1.7 s alone.
+  await expect(scene(page)).toBeVisible({ timeout: 12_000 });
   let last = await scene(page).screenshot();
   for (let i = 0; i < 20; i += 1) {
     await page.waitForTimeout(100);

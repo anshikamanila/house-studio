@@ -5,10 +5,11 @@ import { addFragment, fragmentSchema, withSpec } from './fragment.ts';
 import { applyFinish, bandIn, changedBand, checkOrigins, faceRef, materialUsed, surfaceRef, turnFinishes } from './finishes.ts';
 import { ELEMENT_NAMES, goodElement, placeElement } from './elements.ts';
 import { bandId, elementId, floorId, groupId, materialId, openingId, roomId, vertexId, wallId, type BandId, type ElementId, type FloorId, type GroupId, type OpeningId, type WallId } from './ids.ts';
+import { moveItem, standsOn, tidyItems } from './items.ts';
 import { readProject } from './read.ts';
 import { Refusal } from './refusal.ts';
 import { CUTOUT, DOOR, windowSpec } from './defaults.ts';
-import { BARE_FACE, MAX_NAME_LENGTH, assetSchema, buildSchema, cutoutSchema, displayUnitSchema, doorSchema, elementSchema, finishSchema, materialSchema, newElementSchema, windowSchema, type Floor, type Project } from './schema.ts';
+import { BARE_FACE, MAX_NAME_LENGTH, assetSchema, buildSchema, cutoutSchema, displayUnitSchema, doorSchema, elementSchema, finishSchema, materialSchema, modelSchema, newElementSchema, windowSchema, type Floor, type Project } from './schema.ts';
 import { addWall, copyWalls, deleteWall, getWall, joinAt, moveVertex, moveWall, setWallLength, transformWalls, type EditContext } from './topology.ts';
 
 const point = z.strictObject({ x: z.number(), y: z.number() });
@@ -22,7 +23,7 @@ const singleCommandSchema = z.discriminatedUnion('type', [
   command('project.rename', { name: z.string() }),
   command('project.setDisplayUnit', { unit: displayUnitSchema }),
   command('project.setDefaults', {
-    wallThickness: z.number().optional(), wallHeight: z.number().optional(), gridSpacing: z.number().optional(),
+    wallThickness: z.number().optional(), wallHeight: z.number().optional(), gridSpacing: z.number().optional(), walkway: z.number().nullable().optional(),
   }),
   /** `document` is a saved version. It is checked and upgraded like any stored file. */
   command('project.restore', { document: z.unknown() }),
@@ -32,6 +33,8 @@ const singleCommandSchema = z.discriminatedUnion('type', [
   /** Adds a material to the project, or replaces the one with the same ID everywhere it is used. */
   command('material.set', { material: materialSchema, asset: assetSchema.optional() }),
   command('material.remove', { materialId }),
+  /** Adds an imported model. It leaves the project with the last item that uses it. */
+  command('model.set', { model: modelSchema, asset: assetSchema }),
   onFloor('floor.delete', {}),
   onFloor('floor.rename', { name: z.string() }),
   onFloor('floor.setElevation', { elevation: z.number() }),
@@ -114,6 +117,7 @@ export function applyCommand(draft: Draft<Project>, command: Command, ctx: EditC
       if (command.wallThickness !== undefined) draft.settings.defaultWallThickness = goodSize(command.wallThickness);
       if (command.wallHeight !== undefined) draft.settings.defaultWallHeight = goodSize(command.wallHeight);
       if (command.gridSpacing !== undefined) draft.settings.gridSpacing = goodSize(command.gridSpacing);
+      if (command.walkway !== undefined) draft.settings.walkway = command.walkway === null ? null : goodSize(command.walkway);
       return;
     case 'project.restore':
       restore(draft, command.document);
@@ -133,6 +137,10 @@ export function applyCommand(draft: Draft<Project>, command: Command, ctx: EditC
       dropUnusedAssets(draft);
       return;
     }
+    case 'model.set':
+      draft.assets[command.asset.id] = command.asset;
+      draft.models[command.model.id] = { ...command.model, name: goodName(command.model.name) };
+      return;
     case 'floor.add': {
       const id: FloorId = `floor_${ctx.unique()}`;
       const floor: Floor = { id, name: goodName(command.name), elevation: goodLevel(command.elevation), ceilingHeight: command.copy ? draft.floors[command.copy.from]?.ceilingHeight ?? draft.settings.defaultWallHeight : draft.settings.defaultWallHeight, vertices: {}, walls: {}, openings: {}, rooms: {}, elements: {}, groups: {}, underlay: null };
@@ -150,6 +158,11 @@ export function applyCommand(draft: Draft<Project>, command: Command, ctx: EditC
     default:
       applyToFloor(draft, command, ctx);
   }
+}
+
+/** An item whose wall is deleted goes with it, but nothing can be put on something that is not there. */
+function needHost(floor: Draft<Floor>, id: ElementId) {
+  if (tidyItems(current(floor)).includes(id)) throw new Refusal('not-found', 'What this item is attached to no longer exists.', [id]);
 }
 
 function applyToFloor(draft: Draft<Project>, command: Extract<SingleCommand, { floorId: unknown }>, ctx: EditContext): void {
@@ -273,9 +286,12 @@ function applyToFloor(draft: Draft<Project>, command: Extract<SingleCommand, { f
       const id: ElementId = `element_${ctx.unique()}`;
       const { kind } = command.element;
       const names = new Set(Object.values(floor.elements).map((element) => element.name));
+      const base = command.name === undefined ? ELEMENT_NAMES[kind] : goodName(command.name);
       let number = 1;
-      while (names.has(`${ELEMENT_NAMES[kind]} ${number}`)) number += 1;
-      floor.elements[id] = goodElement({ ...command.element, id, name: command.name === undefined ? `${ELEMENT_NAMES[kind]} ${number}` : goodName(command.name), locked: false });
+      while (names.has(`${base} ${number}`)) number += 1;
+      const name = command.name === undefined || (kind === 'item' && base.length + 5 <= MAX_NAME_LENGTH) ? `${base} ${number}` : base;
+      floor.elements[id] = goodElement({ ...command.element, id, name, locked: false });
+      needHost(floor, id);
       return;
     }
     case 'element.set': {
@@ -283,6 +299,7 @@ function applyToFloor(draft: Draft<Project>, command: Extract<SingleCommand, { f
       const old = elementIn(floor, element.id);
       if (old.kind !== element.kind) throw new Refusal('invalid-value', 'An element cannot become another kind.', [element.id]);
       floor.elements[element.id] = goodElement({ ...element, name: goodName(element.name) });
+      needHost(floor, element.id);
       return;
     }
     case 'element.delete':
@@ -292,7 +309,16 @@ function applyToFloor(draft: Draft<Project>, command: Extract<SingleCommand, { f
     case 'elements.transform':
       goodPoint(command.by);
       goodPoint(command.about);
-      for (const id of command.ids) floor.elements[id] = placeElement(current(elementIn(floor, id)), command.by, command.angle, command.about);
+      {
+        const before = current(floor);
+        const moving = new Set(command.ids);
+        for (const id of moving) {
+          const element = current(elementIn(floor, id));
+          // What stands on something that moves is carried along with it.
+          if (element.kind === 'item' && [...moving].some((other) => standsOn(before, id, other))) continue;
+          floor.elements[id] = element.kind === 'item' ? moveItem(before, element, command.by, command.angle, command.about) : placeElement(element, command.by, command.angle, command.about);
+        }
+      }
       return;
 
     case 'room.rename': {
@@ -394,8 +420,18 @@ export function tidyGroups(floor: Draft<Floor>, lineage: ReadonlyMap<string, str
   }
 }
 
+/** Models that no item uses leave the project. */
+export function dropUnusedModels(draft: Draft<Project>) {
+  const models = Object.values(draft.models);
+  if (models.length === 0) return;
+  const used = new Set(Object.values(draft.floors).flatMap((floor) => Object.values(floor.elements).flatMap((element) => (element.kind === 'item' && element.spec.form === 'model' ? [element.spec.modelId] : []))));
+  const unused = models.filter((model) => !used.has(model.id));
+  for (const { id } of unused) Reflect.deleteProperty(draft.models, id);
+  if (unused.length > 0) dropUnusedAssets(draft);
+}
+
 function dropUnusedAssets(draft: Draft<Project>) {
-  const used = new Set([...Object.values(draft.floors).map((floor) => floor.underlay?.assetId), ...Object.values(draft.materials).map((material) => material.assetId)]);
+  const used = new Set([...Object.values(draft.floors).map((floor) => floor.underlay?.assetId), ...Object.values(draft.materials).map((material) => material.assetId), ...Object.values(draft.models).map((model) => model.assetId)]);
   for (const asset of Object.values(draft.assets)) {
     if (!used.has(asset.id)) Reflect.deleteProperty(draft.assets, asset.id);
   }
@@ -406,8 +442,8 @@ function restore(draft: Draft<Project>, document: unknown) {
   const read = readProject(document);
   if (read.status === 'newer-version') throw new Refusal('blocked', 'This version was saved by a newer House Studio.');
   if (read.status === 'corrupt') throw new Refusal('blocked', `This version is damaged and cannot be restored: ${read.reason}`);
-  const { settings, floorOrder, floors, assets, materials } = read.project;
-  Object.assign(draft, { settings, floorOrder, floors, assets, materials });
+  const { settings, floorOrder, floors, assets, materials, models } = read.project;
+  Object.assign(draft, { settings, floorOrder, floors, assets, materials, models });
 }
 
 /** Keeps the order that everything else relies on: lowest floor first. */

@@ -5,6 +5,7 @@ import { downloadFile } from '../app/download.ts';
 import { useTheme } from '../app/theme.ts';
 import { usePhotos } from '../materials/textures.ts';
 import { isOpeningTool, type Editor } from '../plan2d/editor.ts';
+import { useModelScenes } from '../models/scenes.ts';
 import { preferences } from '../state/preferences.ts';
 import { Button, Check, Segments, ViewOptions } from '../ui/controls.tsx';
 import { Stage, type CameraPlace } from './Stage.ts';
@@ -19,6 +20,8 @@ export default function View3D({ editor, project, base, floor }: { editor: Edito
   const selected = useStore(editor.store, (state) => state.selected);
   const tool = useStore(editor.store, (state) => state.tool);
   const { view3d, snap } = useStore(preferences);
+  const held = useStore(editor.store, (state) => state.held);
+  const models = useModelScenes((state) => state.scenes);
   const theme = useTheme((state) => state.theme);
   const photos = usePhotos((state) => state.canvases);
   const set = (change: Partial<typeof view3d>) => { preferences.setState({ view3d: { ...view3d, ...change } }); };
@@ -36,6 +39,7 @@ export default function View3D({ editor, project, base, floor }: { editor: Edito
           if (face) made.faceWall(face, () => { editor.openWall(face); });
           else if (item) editor.act('edit');
         },
+        onHover: editor.tryHeld,
         onDrag: (plan, done) => {
           editor.tryPlan(done ? null : plan);
           if (done) editor.carry(plan);
@@ -69,8 +73,8 @@ export default function View3D({ editor, project, base, floor }: { editor: Edito
   }, [stage, theme]);
 
   useEffect(() => {
-    stage?.update({ project, base, floorId: floor.id, selected, editing: tool === 'select', snap: snap.grid, ...view3d });
-  }, [stage, project, base, floor.id, selected, tool, snap.grid, view3d, photos]);
+    stage?.update({ project, base, floorId: floor.id, selected, editing: tool === 'select', placing: tool === 'item' && held !== null, snap: snap.grid, ...view3d });
+  }, [stage, project, base, floor.id, selected, tool, held, snap.grid, view3d, photos, models]);
 
   const roomId = selected.find((item) => item.kind === 'room')?.id ?? null;
   return (
@@ -87,6 +91,7 @@ export default function View3D({ editor, project, base, floor }: { editor: Edito
             {project.floorOrder.length > 1 && <Check label="All floors" checked={view3d.allFloors} onChange={(allFloors) => { set({ allFloors }); }} />}
             {Object.values(floor.elements).some((element) => element.kind === 'ceiling') && <Check label="False ceilings" checked={view3d.ceilings} onChange={(ceilings) => { set({ ceilings }); }} />}
             <Check label="Open doors" checked={view3d.openDoors} onChange={(openDoors) => { set({ openDoors }); }} />
+            {Object.values(floor.elements).some((element) => element.kind === 'item') && <Check label="Open furniture" checked={view3d.openItems} onChange={(openItems) => { set({ openItems }); }} />}
             <Button variant="quiet" className="ml-auto h-8" onClick={() => { stage?.fit(); }}>Fit house</Button>
             <Button variant="quiet" className="h-8" onClick={() => { if (stage && !stage.startWalking(roomId)) editor.showNotice('Draw a room first, then walk through it.'); }}>Walk inside</Button>
             <Button
@@ -99,7 +104,7 @@ export default function View3D({ editor, project, base, floor }: { editor: Edito
         )}
       </ViewOptions>
       <div className="relative min-h-0 flex-1">
-        <div ref={host} data-testid="view3d" className="absolute inset-0" style={{ cursor: tool === 'select' ? 'default' : isOpeningTool(tool) ? 'crosshair' : 'pointer' }} />
+        <div ref={host} data-testid="view3d" className="absolute inset-0" style={{ cursor: tool === 'select' ? 'default' : isOpeningTool(tool) ? 'crosshair' : tool === 'item' ? 'copy' : 'pointer' }} />
         {failed && <p className="absolute inset-0 grid place-items-center p-8 text-center">This browser cannot show 3D. Turn on hardware acceleration in its settings, then reload the page.</p>}
       </div>
     </section>

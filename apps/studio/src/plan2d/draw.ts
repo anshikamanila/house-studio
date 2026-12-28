@@ -3,9 +3,10 @@ import {
   type DerivedFloor, type DerivedOpening, type Point,
 } from '@house/geometry';
 import { boundsOfItems, categoryOf, exists, outlineOf, type Selection } from '@house/interaction';
+import { buildItem, flatView, fromBelow, issuesOf, modelOf, partsOf, solidRings } from '@house/furniture';
 import {
-  activeRooms, areaText, ceilingOf, clearHeight, footprintOf, fresh, lengthText, showLength, stairHoles, stairOf, stepsOf, undersideOf,
-  type DisplayUnit, type Element, type ElementId, type Floor, type NewElement, type OpeningId, type Project, type VertexId, type WallId,
+  activeRooms, areaText, ceilingOf, clearHeight, footprintOf, fresh, imageIn, itemBase, itemFrame, lengthText, outOf, showLength, stairHoles, stairOf, stepsOf, undersideOf,
+  type DisplayUnit, type Element, type ElementId, type Floor, type Item, type NewElement, type OpeningId, type Project, type VertexId, type WallId,
 } from '@house/model';
 import { surfacesOf } from '@house/finishes';
 import { paintSurface } from '../materials/paint.ts';
@@ -44,6 +45,8 @@ export interface Scene {
   grid: boolean;
   dimensions: boolean;
   finishes: boolean;
+  /** Marks what is in the way. */
+  warnings: boolean;
   show: Preferences['show'];
 }
 
@@ -68,7 +71,11 @@ export function drawPlan(ctx: Context, scene: Scene) {
   if (scene.show.rooms) for (const surface of finishes) if (surface.on === 'floor') paintSurface(ctx, view, scene.project, floor, surface);
   if (scene.below) drawBelow(ctx, view, scene.below, colours);
   if (scene.show.elements) drawArrivals(ctx, scene);
-  const elements = Object.values(floor.elements).filter((element) => scene.show[categoryOf(floor, { kind: 'element', id: element.id }) === 'ceilings' ? 'ceilings' : 'elements']);
+  const elements = Object.values(floor.elements).filter((element) => {
+    const category = categoryOf(floor, { kind: 'element', id: element.id });
+    return category === 'image' || scene.show[category];
+  });
+  const items = fromBelow(floor, elements.filter((element) => element.kind === 'item'));
   for (const element of elements) if (element.kind === 'platform' || element.kind === 'stair') drawElement(ctx, scene, element);
 
   // A plan is cut at about the height of a person's chest, so lower walls are seen from above.
@@ -100,9 +107,13 @@ export function drawPlan(ctx: Context, scene: Scene) {
   for (const opening of derived.openings.values()) {
     if (scene.show[OPENING_SHOWN[floor.openings[opening.id as OpeningId]?.kind ?? 'window']]) drawOpening(ctx, scene, opening);
   }
-  for (const element of elements) if (element.kind !== 'platform' && element.kind !== 'stair') drawElement(ctx, scene, element);
+  for (const item of items) if (!hangs(item)) drawItem(ctx, scene, item);
+  for (const element of elements) if (element.kind !== 'platform' && element.kind !== 'stair' && element.kind !== 'item') drawElement(ctx, scene, element);
+  for (const item of items) if (hangs(item)) drawItem(ctx, scene, item);
   if (scene.dimensions) drawDimensions(ctx, scene);
   if (scene.show.rooms) drawRoomLabels(ctx, scene, derived);
+  drawItemNames(ctx, scene, items);
+  if (scene.warnings) for (const { at } of issuesOf(scene.project, floor)) drawWarning(ctx, toScreen(view, at), colours);
 }
 
 const PLAN_CUT = 1200;
@@ -150,6 +161,10 @@ function drawArrivals(ctx: Context, { project, floor, view, colours }: Scene) {
 function drawElement(ctx: Context, scene: Scene, shape: Element | NewElement, colour?: string) {
   const { floor, view, colours, project } = scene;
   const element: Element = 'id' in shape ? shape : { ...shape, id: 'element_new', name: '', locked: false };
+  if (element.kind === 'item') {
+    drawItem(ctx, scene, element, colour);
+    return;
+  }
   const outline = footprintOf(floor, element);
   if (outline.length < 3) return;
   const drawn = colour ?? colours.wall;
@@ -230,6 +245,94 @@ function drawElement(ctx: Context, scene: Scene, shape: Element | NewElement, co
   }
 }
 
+const LINE = '#4a5058';
+/** Items whose parts would be too small to tell apart are drawn as their outline. */
+const DETAIL = 16; // pixels
+
+const hangs = ({ place }: Item) => place.on === 'ceiling' || place.on === 'beam';
+
+/** Furniture and services from above, from the same parts as in 3D. What hangs overhead is dashed. */
+function drawItem(ctx: Context, { floor, view, project, colours, finishes }: Scene, item: Item, colour?: string) {
+  const frame = itemFrame(floor, item);
+  if (!frame) return;
+  const model = modelOf(project, item.spec);
+  const ring = (points: readonly Point[]) => points.map((p) => outOf(frame, p));
+  const overhead = hangs(item) || itemBase(floor, item) >= PLAN_CUT;
+  const outlines = solidRings(item, model);
+  const small = Math.max(item.size.width, item.size.depth) * view.scale < DETAIL;
+  const looks = new Map(partsOf(project, item).map(({ key, standard }) => {
+    const own = item.finishes[key];
+    return [key, (own && project.materials[own]?.colour) ?? standard.colour] as const;
+  }));
+  ctx.save();
+  if (overhead) ctx.setLineDash([5, 4]);
+  ctx.strokeStyle = colour ?? (overhead || !finishes ? colours.soft : LINE);
+  ctx.lineWidth = 0.75;
+  const parts = small || model ? [] : flatView(buildItem(item), item.place.on === 'ceiling' || (item.place.on === 'beam' && item.place.side === 'under') ? 'below' : 'above');
+  if (parts.length === 0) {
+    ctx.beginPath();
+    for (const each of outlines) trace(ctx, view, ring(each));
+    ctx.fillStyle = finishes ? [...looks.values()][0] ?? colours.sheet : colours.sheet;
+    if (!overhead) ctx.fill();
+  }
+  for (const { part, ring: shape } of parts) {
+    ctx.beginPath();
+    trace(ctx, view, ring(shape));
+    if (!overhead) {
+      ctx.fillStyle = finishes ? looks.get(part) ?? colours.sheet : colours.sheet;
+      ctx.globalAlpha = part === 'glass' ? 0.5 : 1;
+      ctx.fill();
+      ctx.globalAlpha = 1;
+    }
+    ctx.stroke();
+  }
+  ctx.lineWidth = 1.25;
+  ctx.beginPath();
+  if (parts.length === 0 || item.spec.form !== 'soft') for (const each of outlines) trace(ctx, view, ring(each));
+  if (!colour || parts.length === 0) ctx.stroke();
+  else {
+    ctx.lineWidth = 2;
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
+/** Names of the larger things on the floor, where there is room for them. */
+function drawItemNames(ctx: Context, { floor, view, colours, show }: Scene, items: readonly Item[]) {
+  const rooms = show.rooms ? [...activeRooms(floor).values()].map((room) => toScreen(view, room.label)) : [];
+  ctx.font = `500 12px ${FONT}`;
+  for (const item of items) {
+    if (item.place.on !== 'floor' || item.size.height < 60) continue;
+    const frame = itemFrame(floor, item);
+    if (!frame) continue;
+    const turned = Math.abs(Math.sin(frame.angle)) > 0.7;
+    const [across, up] = (turned ? [item.size.depth, item.size.width] : [item.size.width, item.size.depth]).map((mm) => mm * view.scale);
+    const name = item.name.replace(/ 1$/, '');
+    const wide = ctx.measureText(name).width;
+    const at = toScreen(view, frame.at);
+    if ((across ?? 0) < wide + 10 || (up ?? 0) < 20 || rooms.some((label) => Math.abs(label.x - at.x) < wide / 2 + 50 && Math.abs(label.y - at.y) < 34)) continue;
+    text(ctx, name, at, { colour: colours.ink, halo: colours.sheet });
+  }
+}
+
+/** A small triangle where something is in the way. What it is about is in the panel. */
+function drawWarning(ctx: Context, { x, y }: Point, colours: Colours) {
+  ctx.beginPath();
+  ctx.moveTo(x, y - 9);
+  ctx.lineTo(x + 9, y + 7);
+  ctx.lineTo(x - 9, y + 7);
+  ctx.closePath();
+  ctx.fillStyle = colours.sheet;
+  ctx.fill();
+  ctx.strokeStyle = colours.danger;
+  ctx.lineWidth = 2;
+  ctx.lineJoin = 'round';
+  ctx.stroke();
+  ctx.fillStyle = colours.danger;
+  ctx.fillRect(x - 1, y - 3.5, 2, 5);
+  ctx.fillRect(x - 1, y + 3, 2, 2);
+}
+
 /** A faint, dashed outline that cannot be mistaken for walls on this floor. */
 function drawBelow(ctx: Context, view: View, below: Floor, colours: Colours) {
   ctx.beginPath();
@@ -261,7 +364,7 @@ function line(ctx: Context, view: View, points: readonly Point[]) {
 
 function drawImage(ctx: Context, { floor, view, project }: Scene, image: CanvasImageSource) {
   const { underlay } = floor;
-  const meta = underlay && project.assets[underlay.assetId];
+  const meta = underlay && imageIn(project, underlay.assetId);
   if (!meta) return;
   const corner = toScreen(view, pixelToPlan(underlay, { x: 0, y: 0 }));
   const size = underlay.mmPerPixel * view.scale;
@@ -545,7 +648,7 @@ function drawSelection(ctx: Context, scene: Scene, derived: DerivedFloor, select
     return;
   }
   if (selection.kind === 'image') {
-    const meta = floor.underlay && project.assets[floor.underlay.assetId];
+    const meta = floor.underlay && imageIn(project, floor.underlay.assetId);
     if (!floor.underlay || !meta) return;
     const { underlay } = floor;
     ctx.beginPath();

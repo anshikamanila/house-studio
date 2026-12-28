@@ -1,5 +1,6 @@
-import { EPS_LENGTH, MIN_POCKET_WALL, MIN_WALL_LENGTH, areasOverlap, deriveFloor, findWallConflict, isSimple, pocketLength, shapeRing } from '@house/geometry';
-import { areaRings, ceilingOver, stepsOf } from './elements.ts';
+import { EPS_LENGTH, MIN_POCKET_WALL, MIN_WALL_LENGTH, areasOverlap, deriveFloor, findWallConflict, isSimple, layoutStorage, pocketLength, shapeRing } from '@house/geometry';
+import { areaRings, ceilingOver, elementsOf, stepsOf } from './elements.ts';
+import { beamLength, beamOf, itemFrame, standsOn, storageShape } from './items.ts';
 import type { OpeningId } from './ids.ts';
 import { finishesIn } from './finishes.ts';
 import type { Element, Floor, Project } from './schema.ts';
@@ -35,6 +36,8 @@ export function findViolations(project: Project): Violation[] {
   for (const { id, assetId } of Object.values(project.materials)) {
     if (assetId && !project.assets[assetId]) add('A material refers to a missing picture.', id, assetId);
   }
+  checkKeys(project.models, add);
+  for (const { id, assetId } of Object.values(project.models)) if (!project.assets[assetId]) add('A model refers to a missing file.', id, assetId);
   checkKeys(project.floors, add);
   for (const [, floor] of floors) {
     found.push(...floorViolations(floor).map(({ message, entityIds, lengths }) => ({ message: message.replace(/\{(\d)\}/g, (_, index: string) => lengthText(lengths[Number(index)] ?? 0, project.settings.displayUnit)), entityIds })));
@@ -43,6 +46,8 @@ export function findViolations(project: Project): Violation[] {
     }
     const missing = finishesIn(floor).materials.find((id) => !(id in project.materials));
     if (missing) add('A finish refers to a missing material.', floor.id, missing); // rule 13
+    const lost = elementsOf(floor, 'item').find(({ spec }) => spec.form === 'model' && !(spec.modelId in project.models));
+    if (lost) add('An item refers to a missing model.', lost.id); // rule 23
   }
   return found;
 }
@@ -60,6 +65,7 @@ function floorViolations(floor: Floor): FloorViolation[] {
   checkFloor(floor, add);
   if (found.length === 0) checkGeometry(floor, add, (message, lengths, ...entityIds) => list.push({ message, entityIds, lengths }));
   if (found.length === 0) checkElements(floor, add);
+  if (found.length === 0) checkItems(floor, add, (message, lengths, ...entityIds) => list.push({ message, entityIds, lengths }));
   checked.set(floor, found);
   return found;
 }
@@ -175,6 +181,34 @@ function checkFloor(floor: Floor, add: Add) {
       const next = spans[index + 1];
       if (next && next.from < span.to - EPS_LENGTH) add('Two openings would overlap.', span.id, next.id); // rule 8
     });
+  }
+}
+
+/** Rules 21 and 22. */
+function checkItems(floor: Floor, add: Add, addWith: (message: string, lengths: number[], ...entityIds: string[]) => void) {
+  for (const item of elementsOf(floor, 'item')) {
+    const { place, spec, size } = item;
+    if (!itemFrame(floor, item)) {
+      add(`${item.name} is attached to something that does not exist.`, item.id); // rule 21
+      continue;
+    }
+    if (place.on === 'item' && standsOn(floor, item.id, item.id)) add(`${item.name} cannot stand on itself.`, item.id); // rule 21
+    if (place.on === 'wall') {
+      const wall = floor.walls[place.wallId];
+      const [a, b] = [wall && floor.vertices[wall.startId], wall && floor.vertices[wall.endId]];
+      if (wall && a && b && place.along > Math.hypot(b.x - a.x, b.y - a.y) + EPS_LENGTH) add(`${item.name} would not fit on its wall.`, item.id, wall.id); // rule 21
+    }
+    const beam = beamOf(floor, item);
+    if (beam && place.on === 'beam' && place.along > beamLength(beam) + EPS_LENGTH) add(`${item.name} would not fit on ${beam.name}.`, item.id, beam.id); // rule 21
+    if (place.on === 'opening') {
+      const opening = floor.openings[place.openingId];
+      if (opening && place.along > opening.width + EPS_LENGTH) add(`${item.name} would not fit in its opening.`, item.id, opening.id); // rule 21
+      if (opening && opening.kind !== 'cutout') add('Items can stand in a cut-out, not in a door or window.', item.id, opening.id);
+    }
+    if (spec.form !== 'storage') continue;
+    const { excess } = layoutStorage(storageShape({ spec, size }));
+    if (excess > EPS_LENGTH) addWith(`The parts of ${item.name} need {0} more than there is. Make it larger or a part smaller.`, [excess], item.id); // rule 22
+    else if (excess < -EPS_LENGTH) addWith(`The sizes inside ${item.name} leave {0} over. Leave one of them empty to take what is left.`, [-excess], item.id); // rule 22
   }
 }
 

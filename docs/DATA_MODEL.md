@@ -141,6 +141,12 @@ Checked after every command and on every load.
 13. Every finish refers to a material in the project.
 14. Tiled strips on one side of a wall do not overlap.
 
+Rules 15 to 20 cover architectural elements and are marked in `invariants.ts`. Phase 9 added:
+
+21. An item's host exists and has room for it, and no item stands on itself. The middle of an item on a beam lies within the beam's length.
+22. The fixed sizes inside a cabinet fit, and leave nothing over when every size is fixed.
+23. Every imported model that an item uses is in the project.
+
 A command that would break an invariant fails and changes nothing. A stored file that breaks one opens as "corrupt" with the reason and can still be downloaded.
 
 ## 4. Walls
@@ -282,21 +288,26 @@ Everything above, and the parts below marked as built, describe the code today. 
 
 ### 9.3 Placement (Phases 4 to 9)
 
+As built in Phase 9, `placeSchema` in `schema.ts` is the exact form. Positions are of the item's middle. The names below are from the plan: `u` became `along`, `v` and `elevation` became `height`, and `object` became `item`.
+
 ```ts
 type Placement =
   | { on: 'floor';   x; y; elevation; rotation }          // elevation above the finished floor at that point
   | { on: 'wall';    wallId; side: 'left' | 'right'; u; v; gap; rotation }  // section 5 coordinates
-  | { on: 'ceiling'; x; y; drop; rotation }
+  | { on: 'ceiling'; x; y; drop; rotation }              // the bare ceiling, or a false ceiling below it
+  | { on: 'beam'; beamId; side: 'left' | 'right' | 'under'; along; height }  // schema version 6
   | { on: 'opening'; openingId; u; v; n; rotation }       // shelf in a niche, panel in a cut-out
   | { on: 'object';  objectId; slot; x; y; z; rotation }  // lamp on a table
 ```
 
+- On a side of a beam, `height` is from the beam's lower edge up to the item's lower edge. Underneath, it is from there down to the item's top. `along` is from the beam's start to the item's middle.
+- An item is on a beam, wall or ceiling because of its placement, not its kind. Any item can be put on any of them.
 - The interface shows X, Y and Z for all of them. For items on a wall it also shows distance along the wall and height.
 - Items on a wall, opening or object move with their host, and their stored values do not change.
 - Positioning **relative to** a wall, corner, room centre or another object is a way of entering a position. The result is stored as an absolute position on the host. It is not a lasting constraint, because constraints between free objects need a solver and can conflict. To keep an item attached to something, host it there.
 - An item over a raised or sunken floor region takes its elevation from that region's surface.
 
-### 9.4 Groups and locks (built in Phase 3), layers (Phase 9)
+### 9.4 Groups and locks (built in Phase 3), layers (not built)
 
 ```ts
 interface Layer { id; name; visible: boolean; locked: boolean }
@@ -409,7 +420,9 @@ interface TileLayout { id; surface: SurfaceRef; tiles: TileSpec[];        // wid
 
 The origin is stored as a rule, so a centred layout stays centred when the room changes. Tile positions, cuts, slivers and counts are calculated. A sliver is a cut piece narrower than `sliverLimit`, which starts at one third of the tile's shorter side.
 
-### 9.7 Objects and the asset library (contract fixed now, built from Phase 7)
+### 9.7 Objects and the asset library (built in Phase 9, schema version 5)
+
+As built, an object is an element of kind `item`: `{ place, size, spec, rests, finishes }`. `itemSpecSchema` in `schema.ts` is the exact form. Parts, plan symbols and 3D shapes are worked out by `buildItem` and never stored. An imported model is stored once in `project.models`, with its file in the assets. Version 4 files are upgraded with no models and a walking width of 600. The interfaces below are the original plan.
 
 ```ts
 interface PlacedObject { id; name; definition: DefinitionRef; parameters; placement: Placement;
@@ -449,6 +462,8 @@ type Section = { split: 'rows' | 'columns'; divider: number; children: { size: n
 Schema version 2 (Phase 3) added `locked` to walls and openings and `groups` to floors. Version 1 files are upgraded when read, with nothing locked and no groups.
 
 Schema version 3 added materials, finishes, wall faces, ceiling heights and opening materials. Older files are upgraded with every surface bare. A floor's ceiling height starts as its tallest wall, or the default wall height if it has none.
+
+Schema version 6 added items on beams and more kinds of decoration. Version 5 files are upgraded with nothing changed.
 
 | Change | Phase |
 | --- | --- |

@@ -1,8 +1,8 @@
-import type { AssetId, AssetMeta } from '@house/model';
+import type { AssetId, ImageMeta } from '@house/model';
 import { MAX_IMAGE_BYTES, MAX_IMAGE_PIXELS, imageType, type StoredAsset } from '@house/persistence';
 import { unique } from '../app/services.ts';
 
-export type ImportResult = { ok: true; meta: AssetMeta; asset: StoredAsset } | { ok: false; message: string };
+export type ImportResult = { ok: true; meta: ImageMeta; asset: StoredAsset } | { ok: false; message: string };
 
 /** Checks a floor-plan image before anything is stored. */
 export async function readImageFile(file: File): Promise<ImportResult> {

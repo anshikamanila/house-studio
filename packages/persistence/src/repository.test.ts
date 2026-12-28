@@ -2,7 +2,7 @@ import 'fake-indexeddb/auto';
 import { copyProject, createProject, createSample, execute, type Project } from '@house/model';
 import { openDB } from 'idb';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { IndexedDbRepository, MemoryRepository, imageType, readBackup, writeBackup, type ProjectRepository } from './index.ts';
+import { IndexedDbLibrary, IndexedDbRepository, MemoryLibrary, MemoryRepository, imageType, readBackup, writeBackup, type ProjectRepository } from './index.ts';
 
 let serial = 0;
 const unique = () => String((serial += 1));
@@ -176,6 +176,26 @@ describe('backup files', () => {
     expect(readBackup(JSON.stringify({ ...old, version: 1 }))).toMatchObject({ status: 'ok', project, versions: [] });
   });
 
+  it('AT-909: keeps an imported model and its file, and refuses one that is cut short', () => {
+    // The 12 byte head of a binary glTF of 24 bytes, and 12 more.
+    const bytes = new Uint8Array(24);
+    new Uint32Array(bytes.buffer).set([0x46546c67, 2, 24, 4, 0x4e4f534a, 0x20207d7b]);
+    const asset = { id: 'asset_model', fileName: 'Chair.glb', mimeType: 'model/gltf-binary', triangles: 12, byteSize: 24 } as const;
+    const corner = (x: number, y: number) => ({ x, y });
+    const project = make();
+    // A model that nothing uses would not be kept.
+    const item = { kind: 'item', place: { on: 'floor', at: { x: 0, y: 0 }, rotation: 0, height: 0 }, size: { width: 500, depth: 500, height: 900 }, spec: { form: 'model', modelId: 'model_1' }, rests: false, finishes: {} } as const;
+    const result = execute(project, { type: 'batch', commands: [{
+      type: 'model.set', asset,
+      model: { id: 'model_1', name: 'Chair', assetId: asset.id, size: { width: 500, depth: 500, height: 900 }, outline: [corner(-0.5, -0.5), corner(0.5, -0.5), corner(0, 0.5)], parts: [{ name: 'Seat', colour: '#aa8866' }] },
+    }, { type: 'element.add', floorId: project.floorOrder[0] ?? 'floor_none', element: item, name: 'Chair' }] }, unique);
+    if (!result.ok) throw new Error(result.error.message);
+    const file = (data: Uint8Array<ArrayBuffer>) => ({ id: asset.id, mimeType: asset.mimeType, bytes: data.buffer });
+    const found = readBackup(writeBackup(result.project, [file(bytes)]));
+    expect(found).toMatchObject({ status: 'ok', project: result.project, images: [{ id: 'asset_model', mimeType: 'model/gltf-binary' }] });
+    expect(readBackup(writeBackup(result.project, [file(bytes.slice(0, 20))])).status).toBe('corrupt');
+  });
+
   it('refuses files that are not complete backups', () => {
     const { project, images } = withImage();
     const good = JSON.parse(writeBackup(project, images)) as { images: { data: string }[] };
@@ -196,6 +216,25 @@ describe('backup files', () => {
     expect(imageType(new TextEncoder().encode('RIFF1234WEBPVP8 '))).toBe('image/webp');
     expect(imageType(new TextEncoder().encode('GIF89a'))).toBeNull();
     expect(imageType(new TextEncoder().encode('<svg xmlns='))).toBeNull();
+  });
+});
+
+describe.each([
+  ['memory', () => new MemoryLibrary()],
+  ['IndexedDB', () => new IndexedDbLibrary(`library-${unique()}`)],
+])('the personal library: %s', (_name, create) => {
+  it('keeps entries with their files, newest first, replaces them by ID and removes them', async () => {
+    const store = create();
+    const entry = (id: string, day: number, name: string) => ({ id, savedAt: `2026-01-0${day}T00:00:00.000Z`, document: { name }, assets: [image(name)] });
+    await store.put(entry('a', 1, 'Chair'));
+    await store.put(entry('b', 2, 'Lamp'));
+    expect((await store.list()).map(({ id }) => id)).toEqual(['b', 'a']);
+    await store.put(entry('a', 3, 'Better chair'));
+    const [first] = await store.list();
+    expect(first?.document).toEqual({ name: 'Better chair' });
+    expect(new TextDecoder().decode(first?.assets[0]?.bytes)).toBe('Better chair');
+    await store.remove('a');
+    expect((await store.list()).map(({ id }) => id)).toEqual(['b']);
   });
 });
 

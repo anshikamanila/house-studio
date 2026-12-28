@@ -8,7 +8,7 @@ export function createProject(input: { name: string; now: Date; unique: UniqueSo
     id: `project_${input.unique()}`,
     name: nameSchema.parse(input.name),
     createdAt: input.now.toISOString(),
-    settings: { displayUnit: 'mm', defaultWallThickness: 200, defaultWallHeight: 2700, gridSpacing: 100 },
+    settings: { displayUnit: 'mm', defaultWallThickness: 200, defaultWallHeight: 2700, gridSpacing: 100, walkway: 600 },
     floorOrder: [floorId],
     floors: {
       [floorId]: {
@@ -27,6 +27,7 @@ export function createProject(input: { name: string; now: Date; unique: UniqueSo
     },
     assets: {},
     materials: {},
+    models: {},
   };
 }
 

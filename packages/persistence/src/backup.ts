@@ -1,5 +1,5 @@
 import { nameProblem, readProject, type Project, type ReadResult } from '@house/model';
-import { MAX_IMAGE_BYTES, imageType } from './images.ts';
+import { MAX_IMAGE_BYTES, MAX_MODEL_BYTES, MODEL_TYPE, imageType, isModelFile } from './images.ts';
 import type { StoredAsset, StoredVersion } from './repository.ts';
 
 const FORMAT = 'housestudio';
@@ -7,7 +7,7 @@ const FORMAT = 'housestudio';
 const VERSION = 2;
 export const BACKUP_EXTENSION = '.housestudio';
 
-/** One JSON document holding the project, its saved versions, and the images either uses. */
+/** One JSON document holding the project, its saved versions, and the images and models either uses. */
 export function writeBackup(project: Project, images: StoredAsset[], versions: StoredVersion[] = []): string {
   return JSON.stringify({
     format: FORMAT,
@@ -46,11 +46,12 @@ export function readBackup(text: string): BackupResult {
 
   const given = Array.isArray(file.images) ? file.images.filter(isRecord) : [];
   const images: StoredAsset[] = [];
-  for (const { id, fileName } of Object.values(assets)) {
+  for (const { id, fileName, mimeType: wanted } of Object.values(assets)) {
     const entry = given.find((each) => each.id === id);
     const bytes = typeof entry?.data === 'string' ? fromBase64(entry.data) : null;
-    const mimeType = bytes && imageType(bytes);
-    if (!bytes || !mimeType || bytes.length > MAX_IMAGE_BYTES) return corrupt(`The image "${fileName}" is missing or damaged.`);
+    const model = wanted === MODEL_TYPE;
+    const mimeType = bytes && (model ? isModelFile(bytes) && MODEL_TYPE : imageType(bytes));
+    if (!bytes || !mimeType || bytes.length > (model ? MAX_MODEL_BYTES : MAX_IMAGE_BYTES)) return corrupt(`The ${model ? 'model' : 'image'} "${fileName}" is missing or damaged.`);
     images.push({ id, mimeType, bytes: bytes.buffer });
   }
   return { status: 'ok', project: read.project, images, versions };

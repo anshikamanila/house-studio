@@ -17,6 +17,7 @@ export const groupId = id('group');
 export const materialId = id('material');
 export const bandId = id('band');
 export const elementId = id('element');
+export const modelId = id('model');
 
 export type ProjectId = z.infer<typeof projectId>;
 export type FloorId = z.infer<typeof floorId>;
@@ -29,6 +30,7 @@ export type GroupId = z.infer<typeof groupId>;
 export type MaterialId = z.infer<typeof materialId>;
 export type BandId = z.infer<typeof bandId>;
 export type ElementId = z.infer<typeof elementId>;
+export type ModelId = z.infer<typeof modelId>;
 
 /** Supplies the unique part of an ID. Passed in so that tests are repeatable. */
 export type UniqueSource = () => string;

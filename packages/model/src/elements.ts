@@ -2,12 +2,13 @@ import {
   EPS_LENGTH, anticlockwise, beamRing, columnRing, deriveStair, deriveStructure, insidePoint, insideRings, platformSteps, roundToStore, signedArea, turn, type DerivedStair, type Point, type Tread,
 } from '@house/geometry';
 import type { FloorId, RoomId } from './ids.ts';
+import { itemRing } from './items.ts';
 import { Refusal } from './refusal.ts';
 import { activeRooms } from './rooms.ts';
 import type { Element, Floor, Outline, Project } from './schema.ts';
 
 export type ElementOf<K extends Element['kind']> = Extract<Element, { kind: K }>;
-export const ELEMENT_NAMES: Readonly<Record<Element['kind'], string>> = { platform: 'Platform', ceiling: 'False ceiling', column: 'Column', beam: 'Beam', stair: 'Stairs' };
+export const ELEMENT_NAMES: Readonly<Record<Element['kind'], string>> = { platform: 'Platform', ceiling: 'False ceiling', column: 'Column', beam: 'Beam', stair: 'Stairs', item: 'Item' };
 
 export const elementsOf = <K extends Element['kind']>(floor: Floor, kind: K) =>
   Object.values(floor.elements).filter((element): element is ElementOf<K> => element.kind === kind);
@@ -36,6 +37,7 @@ export function footprintOf(floor: Floor, element: Element): readonly Point[] {
     case 'column': return columnRing(element);
     case 'beam': return beamRing(element);
     case 'stair': return stairOf(element).outline;
+    case 'item': return itemRing(floor, element);
   }
 }
 
@@ -122,16 +124,18 @@ const SIZES = new Set(['width', 'depth', 'diameter', 'thickness', 'drop', 'going
 
 /** Rounds to storage precision, runs outlines anticlockwise, and refuses sizes that make no sense. */
 export function goodElement<E extends Omit<Element, 'id'>>(element: E): E {
-  const tidy = (value: unknown, key = ''): unknown => {
+  const tidy = (value: unknown, key = '', inPlace = false): unknown => {
     if (typeof value === 'number') {
-      if (SIZES.has(key) && value <= 0) throw new Refusal('invalid-value', 'Enter a length greater than 0.');
+      // Where something is may be 0, such as right below a ceiling. How large it is may not.
+      if (!inPlace && SIZES.has(key) && value <= 0) throw new Refusal('invalid-value', 'Enter a length greater than 0.');
       return roundToStore(value);
     }
     if (Array.isArray(value)) return value.map((each) => tidy(each));
     if (typeof value !== 'object' || value === null) return value;
-    return Object.fromEntries(Object.entries(value).map(([name, each]: [string, unknown]) => [name, name === 'finish' ? each : tidy(each, name)]));
+    return Object.fromEntries(Object.entries(value).map(([name, each]: [string, unknown]) => [name, name === 'finish' ? each : tidy(each, name, inPlace || name === 'place')]));
   };
   const result = tidy(element) as Element;
+  if (result.kind === 'item' && result.size.height <= 0) throw new Refusal('invalid-value', 'Enter a height greater than 0.');
   if (result.kind === 'platform' && result.height === 0) throw new Refusal('invalid-value', 'Enter a height above or below the floor, such as 150 or -400.');
   if (result.kind === 'column' && result.height !== null && result.height <= 0) throw new Refusal('invalid-value', 'Enter a height greater than 0.');
   if (result.kind === 'stair' || (result.kind === 'platform' && result.steps)) {
@@ -166,6 +170,8 @@ export function placeElement<E extends Element>(element: E, by: Point, angle: nu
       case 'column':
       case 'stair': return { ...each, at: at(each.at), rotation: rotated(each.rotation) };
       case 'beam': return { ...each, from: at(each.from), to: at(each.to) };
+      // An item that is attached to something goes with that. See `moveItem`.
+      case 'item': return each.place.on === 'floor' || each.place.on === 'ceiling' ? { ...each, place: { ...each.place, at: at(each.place.at), rotation: rotated(each.place.rotation) } } : each;
     }
   };
   return moved(element) as E;

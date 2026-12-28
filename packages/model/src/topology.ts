@@ -45,6 +45,23 @@ const directionOf = (floor: FloorDraft, wall: Wall) => {
 };
 const wallsAt = (floor: FloorDraft, id: VertexId) => Object.values(floor.walls).filter((wall) => wall.startId === id || wall.endId === id);
 const openingsOn = (floor: FloorDraft, id: WallId) => Object.values(floor.openings).filter((opening) => opening.wallId === id);
+/** The places of items that hang on a wall. */
+const hangingOn = (floor: FloorDraft, id: WallId) =>
+  Object.values(floor.elements).flatMap((element) => (element.kind === 'item' && element.place.on === 'wall' && element.place.wallId === id ? [element.place] : []));
+/** Items that hang on a wall or stand in its openings, once it runs the other way. */
+function turnItems(floor: FloorDraft, id: WallId, length: number) {
+  for (const place of hangingOn(floor, id)) {
+    place.along = roundToStore(Math.max(0, length - place.along));
+    place.side = place.side === 'left' ? 'right' : 'left';
+  }
+}
+function turnInside(floor: FloorDraft, opening: Opening) {
+  for (const element of Object.values(floor.elements)) {
+    if (element.kind !== 'item' || element.place.on !== 'opening' || element.place.openingId !== opening.id) continue;
+    element.place.along = roundToStore(Math.max(0, opening.width - element.place.along));
+    element.place.side = element.place.side === 'left' ? 'right' : 'left';
+  }
+}
 
 /** Adds a wall, connecting it to everything it meets and skipping parts where a wall already stands. */
 export function addWall(ctx: EditContext, floor: FloorDraft, from: Point, to: Point, thickness: number, height: number, build: WallBuild = SOLID, dividesRooms = true): WallId[] {
@@ -131,6 +148,11 @@ function splitWall(ctx: EditContext, floor: FloorDraft, wallId: WallId, at: Poin
     opening.wallId = id;
     opening.offset = roundToStore(Math.max(0, opening.offset - u));
   }
+  for (const place of hangingOn(floor, wallId)) {
+    if (place.along <= u) continue;
+    place.wallId = id;
+    place.along = roundToStore(place.along - u);
+  }
   // Copied, so that a later change to one part does not reach the other.
   floor.walls[id] = { ...wall, frame: copyOf(wall.frame), glass: copyOf(wall.glass), left: copyOf(wall.left), right: copyOf(wall.right), id, startId: vertexId };
   wall.endId = vertexId;
@@ -152,6 +174,14 @@ function moveVertices(floor: FloorDraft, moves: ReadonlyMap<VertexId, Point>) {
     const offset = roundToStore(opening.offset + lengthOf(floor, getWall(floor, opening.wallId)) - old);
     if (offset < 0) throw new Refusal('invariant', `A ${nameOf(opening)} would not fit in its wall.`, [opening.id]);
     opening.offset = offset;
+  }
+  for (const element of before.size > 0 ? Object.values(floor.elements) : []) {
+    if (element.kind !== 'item' || element.place.on !== 'wall') continue;
+    const old = before.get(element.place.wallId);
+    if (old === undefined) continue;
+    const along = roundToStore(element.place.along + lengthOf(floor, getWall(floor, element.place.wallId)) - old);
+    if (along < 0) throw new Refusal('invariant', `${element.name} would not fit on its wall.`, [element.id]);
+    element.place.along = along;
   }
 }
 
@@ -273,11 +303,17 @@ export function joinAt(ctx: EditContext, floor: FloorDraft, id: VertexId) {
   const reversed = removedFirst ? removed.startId === id : removed.endId === id;
 
   if (removedFirst) for (const opening of openingsOn(floor, kept.id)) opening.offset = roundToStore(opening.offset + removedLength);
+  if (removedFirst) for (const place of hangingOn(floor, kept.id)) place.along = roundToStore(place.along + removedLength);
+  if (reversed) turnItems(floor, removed.id, removedLength);
+  for (const place of hangingOn(floor, removed.id)) Object.assign(place, { wallId: kept.id, along: roundToStore(place.along + (removedFirst ? 0 : keptLength)) });
   for (const opening of openingsOn(floor, removed.id)) {
     const own = reversed ? removedLength - opening.offset - opening.width : opening.offset;
     opening.offset = roundToStore(Math.max(0, own + (removedFirst ? 0 : keptLength)));
     opening.wallId = kept.id;
-    if (reversed) turnRound(opening);
+    if (reversed) {
+      turnRound(opening);
+      turnInside(floor, opening);
+    }
   }
   const farId = removed.startId === id ? removed.endId : removed.startId;
   if (removedFirst) kept.startId = farId;
@@ -367,11 +403,14 @@ function weld(ctx: EditContext, floor: FloorDraft, moved: ReadonlySet<VertexId>,
     }
     const [kept, removed] = movedWalls.has(twin.id) ? [wall, twin] : [twin, wall];
     const length = lengthOf(floor, kept);
+    if (removed.startId !== kept.startId) turnItems(floor, removed.id, length);
+    for (const place of hangingOn(floor, removed.id)) place.wallId = kept.id;
     for (const opening of openingsOn(floor, removed.id)) {
       opening.wallId = kept.id;
       if (removed.startId === kept.startId) continue;
       opening.offset = roundToStore(Math.max(0, length - opening.offset - opening.width));
       turnRound(opening);
+      turnInside(floor, opening);
     }
     Reflect.deleteProperty(floor.walls, removed.id);
     ctx.lineage.set(removed.id, kept.id);
@@ -435,12 +474,15 @@ export function copyWalls(ctx: EditContext, source: Floor, target: Floor, what: 
     rooms.set(roomId, id);
     target.rooms[id] = { ...room, id, floorFinish: remapOrigin(room.floorFinish, idOf), ceilingFinish: remapOrigin(room.ceilingFinish, idOf), boundary: room.boundary.map((wall) => walls.get(wall) ?? wall) };
   }
-  const elements = new Map<ElementId, ElementId>();
+  const elements = new Map<ElementId, ElementId>(Object.values(source.elements).map(({ id }) => [id, `element_${ctx.unique()}`]));
   for (const element of Object.values(source.elements)) {
-    const id: ElementId = `element_${ctx.unique()}`;
-    const copy = remapElement(element, (room) => rooms.get(room), (wall) => walls.get(wall));
-    if (!copy) continue;
-    elements.set(element.id, id);
+    const id = elements.get(element.id);
+    const copy = remapElement(element, { room: (each) => rooms.get(each), wall: (each) => walls.get(each), opening: (each) => openings.get(each), element: (each) => elements.get(each) });
+    if (!id) continue;
+    if (!copy) {
+      elements.delete(element.id);
+      continue;
+    }
     target.elements[id] = { ...copy, id, locked: false };
   }
   for (const group of Object.values(source.groups)) {

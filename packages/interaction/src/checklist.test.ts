@@ -1,4 +1,4 @@
-import { CUTOUT, createProject, findViolations, fresh, readProject, redo, run, startHistory, undo, type Command, type FloorId, type History, type NewElement, type WallId } from '@house/model';
+import { CUTOUT, createProject, findViolations, fresh, readProject, redo, run, startHistory, undo, type Command, type FloorId, type History, type NewElement, type Place, type WallId } from '@house/model';
 import { boundsOf } from '@house/geometry';
 import { beforeEach, describe, expect, it } from 'vitest';
 import {
@@ -8,17 +8,20 @@ import {
 
 /** The checklist in docs/ROADMAP.md, "Rule for every new element type". Every type goes through all of it. */
 const FLOOR: FloorId = 'floor_1';
-const ALL: SelectionFilter = { walls: true, doors: true, windows: true, cutouts: true, elements: true, ceilings: true, rooms: true, image: true };
+const ALL: SelectionFilter = { walls: true, doors: true, windows: true, cutouts: true, elements: true, ceilings: true, furniture: true, services: true, rooms: true, image: true };
 const at = (x: number, y: number) => ({ x, y });
 const area = { kind: 'polygon' as const, points: [at(1000, 1000), at(2000, 1000), at(2000, 1800), at(1000, 1800)] };
 
 const element = (made: NewElement): Command => ({ type: 'element.add', floorId: FLOOR, element: made });
+const thing = (place: Place, height = 700): Command => element({ kind: 'item', place, size: { width: 800, depth: 400, height }, spec: { form: 'table', shape: 'rectangle', thickness: 28, legs: 'four' }, rests: false, finishes: {} });
 const TYPES: [string, (wallId: WallId) => Command][] = [
   ['platform', () => element(fresh.platform(area))],
   ['false ceiling', () => element(fresh.ceiling(area))],
   ['column', () => element(fresh.column(at(1500, 1500)))],
   ['beam', () => element(fresh.beam(at(1000, 1500), at(2000, 1500)))],
   ['stairs', () => element({ ...fresh.stair(at(1000, 1500), 700), risers: 4 })],
+  ['furniture', () => thing({ on: 'floor', at: at(1500, 1500), rotation: 0, height: 0 })],
+  ['ceiling item', () => thing({ on: 'ceiling', at: at(1500, 1500), rotation: 0, drop: 0 }, 20)],
   ['cut-out', (wallId) => ({ type: 'opening.add', floorId: FLOOR, wallId, kind: 'cutout', offset: 1000, width: 600, height: 400, sill: 1000, spec: CUTOUT })],
 ];
 
@@ -67,7 +70,7 @@ describe.each(TYPES)('every element type: %s', (_name, make) => {
   it('is found by a click, a box and Select all, and can be filtered out', () => {
     expect(itemsAt(floor(), middle(), 10, ALL)[0]).toEqual(item);
     expect(itemsInBox(floor(), { minX: 500, minY: -500, maxX: 3000, maxY: 2500 }, 'inside', ALL)).toEqual([item]);
-    expect(itemsAt(floor(), middle(), 10, { ...ALL, elements: false, ceilings: false, cutouts: false })).not.toContainEqual(item);
+    expect(itemsAt(floor(), middle(), 10, { ...ALL, elements: false, ceilings: false, furniture: false, services: false, cutouts: false })).not.toContainEqual(item);
   });
   it('moves by a typed distance, and undo and redo are exact', () => {
     const before = history.project;
@@ -90,7 +93,7 @@ describe.each(TYPES)('every element type: %s', (_name, make) => {
     expect(new Set(items().map((each) => ('id' in each ? each.id : ''))).size).toBe(3);
   });
   it('is locked, grouped and deleted through the shared actions', () => {
-    const [wall] = allItems(floor(), { ...ALL, elements: false, ceilings: false, cutouts: false });
+    const [wall] = allItems(floor(), { ...ALL, elements: false, ceilings: false, furniture: false, services: false, cutouts: false });
     if (!wall || !('id' in item) || !('id' in wall)) throw new Error('no wall');
     const ids = actionsFor({ floor: floor(), selected: [item], canPaste: false }).map((action) => action.id);
     for (const id of ['edit', 'duplicate', 'cut', 'copy', 'lock', 'delete']) expect(ids).toContain(id);
@@ -132,7 +135,7 @@ describe('elements', () => {
     expect(cornersOf(only())).toEqual([at(1500, 1000), at(1500, 2000)]);
   });
   it('go with their room, and one that covers a room comes after it when clicked', () => {
-    const [room] = allItems(floor(), { ...ALL, walls: false, doors: false, windows: false, cutouts: false, elements: false, ceilings: false });
+    const [room] = allItems(floor(), { ...ALL, walls: false, doors: false, windows: false, cutouts: false, elements: false, ceilings: false, furniture: false, services: false });
     if (room?.kind !== 'room') throw new Error('no room');
     act(element(fresh.ceiling({ kind: 'room', roomId: room.id })));
     act(element(fresh.column(at(1500, 1500))));

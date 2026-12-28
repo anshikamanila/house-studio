@@ -51,11 +51,12 @@ house-studio/
     ├── model/                schema, commands, history, migrations
     ├── interaction/          selection, edit plans and the action list, shared by every view
     ├── finishes/             starter materials, surfaces and their areas, tile layouts, quantities
+    ├── furniture/            starter catalogue, items built from their values, clearance warnings
     ├── scene3d/              walls, surfaces and door parts as plain mesh data; walking and collision
     └── persistence/          repository interface and implementations
 ```
 
-Created when their phase begins, not as empty stubs: `packages/furniture` and `packages/library` (9), `packages/ai` (12). Quantities and tiles were planned as packages of their own. They became part of `finishes`, because both start from the same surfaces.
+Created when their phase begins, not as empty stubs: `packages/ai` (12). The personal library is part of `persistence` (`library.ts`), in a database of its own, so no `library` package was needed. Quantities and tiles were planned as packages of their own. They became part of `finishes`, because both start from the same surfaces.
 
 ### Dependency rules
 
@@ -65,8 +66,7 @@ Created when their phase begins, not as empty stubs: `packages/furniture` and `p
 | model | geometry, zod, immer |
 | persistence | model, idb |
 | interaction, finishes, furniture | geometry, model |
-| scene3d | geometry, model, finishes |
-| library | model, idb |
+| scene3d | geometry, model, finishes, furniture |
 | ai | model, furniture |
 | apps/studio | everything |
 

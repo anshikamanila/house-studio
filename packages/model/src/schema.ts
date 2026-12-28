@@ -1,8 +1,8 @@
-import { MAX_COORDINATE } from '@house/geometry';
+import { MAX_COORDINATE, type Section } from '@house/geometry';
 import { z } from 'zod';
-import { assetId, bandId, elementId, floorId, groupId, materialId, openingId, projectId, roomId, vertexId, wallId } from './ids.ts';
+import { assetId, bandId, elementId, floorId, groupId, materialId, modelId, openingId, projectId, roomId, vertexId, wallId } from './ids.ts';
 
-export const SCHEMA_VERSION = 4;
+export const SCHEMA_VERSION = 6;
 export const MAX_NAME_LENGTH = 120;
 
 const coordinate = z.number().min(-MAX_COORDINATE).max(MAX_COORDINATE);
@@ -18,6 +18,8 @@ const settings = z.strictObject({
   defaultWallThickness: size,
   defaultWallHeight: size,
   gridSpacing: size,
+  /** The narrowest route to walk along. Narrower ones are reported. Null turns this off. */
+  walkway: size.nullable(),
 });
 
 const hex = z.string().regex(/^#[0-9a-f]{6}$/, 'expected a colour such as #1560cc');
@@ -180,6 +182,66 @@ const outline = z.discriminatedUnion('kind', [
 ]);
 export type Outline = z.infer<typeof outline>;
 
+const bay = z.strictObject({
+  kind: z.literal('bay'), fill: z.enum(['open', 'shelves', 'drawers', 'rail']), shelves: z.number().int().min(0).max(30),
+  drawers: z.array(size.nullable()).min(1).max(20), door: z.enum(['none', 'left', 'right', 'pair', 'lift', 'sliding']),
+});
+const section: z.ZodType<Section> = z.lazy(() => z.discriminatedUnion('kind', [
+  bay, z.strictObject({ kind: z.literal('split'), way: z.enum(['columns', 'rows']), parts: z.array(z.strictObject({ size: size.nullable(), section })).min(2).max(12) }),
+]));
+export const HANDLES = ['bar', 'knob', 'cup', 'none'] as const;
+export const UNIT_KINDS = [
+  'ac-split', 'ac-cassette', 'ac-floor', 'ac-portable', 'ac-window', 'ac-outdoor', 'duct', 'radiator', 'fan-ceiling', 'fan-standing', 'purifier', 'water-heater',
+  'fridge', 'fridge-double', 'oven', 'hob', 'hood', 'dishwasher', 'washer', 'microwave', 'tv',
+  'basin', 'sink', 'toilet', 'bath', 'shower', 'mirror', 'picture', 'curtain', 'plant', 'floor-hatch',
+  'lamp-floor', 'lamp-table', 'pendant', 'downlight', 'wall-light', 'socket', 'switch', 'data', 'light-point', 'water', 'drain',
+  'vase', 'flowers', 'dried-stems', 'candle', 'candles', 'books', 'book-stack', 'clock', 'sculpture', 'bust', 'bowl', 'tray', 'basket', 'lantern', 'photo-frame', 'globe', 'record-player',
+  'gallery', 'mirror-round', 'mirror-arch', 'wall-hanging', 'slat-panel', 'wreath', 'plates', 'bunting',
+  'hanging-plant', 'paper-lantern', 'chandelier', 'string-lights', 'mobile', 'track-light',
+  'rug-round', 'screen', 'fireplace', 'cactus', 'coat-stand', 'umbrella-stand', 'aquarium', 'piano', 'christmas-tree', 'throw', 'blind',
+] as const;
+export type UnitKind = (typeof UNIT_KINDS)[number];
+
+/** What an item is, as values that can be edited. Its parts are worked out from these and its size. */
+export const itemSpecSchema = z.discriminatedUnion('form', [
+  z.strictObject({
+    form: z.literal('storage'), board: z.number().min(3).max(100), back: z.boolean(),
+    base: z.strictObject({ height: z.number().min(0).max(1000), legs: z.boolean() }),
+    top: z.strictObject({ thickness: z.number().min(3).max(200), overhang: z.number().min(0).max(500) }).nullable(),
+    front: z.enum(['flat', 'framed', 'glass', 'slatted']), gap: z.number().min(0).max(20), handle: z.enum(HANDLES), lock: z.boolean(), inside: section,
+  }),
+  /** `rail` is the height that the mattress lies at. */
+  z.strictObject({ form: z.literal('bed'), rail: size, base: z.enum(['legs', 'panel', 'drawers']), headboard: z.boolean() }),
+  z.strictObject({ form: z.literal('soft'), kind: z.enum(['mattress', 'pillow', 'cushion', 'bolster', 'duvet', 'rug', 'pouffe']) }),
+  z.strictObject({ form: z.literal('table'), shape: z.enum(['rectangle', 'round']), thickness: z.number().min(3).max(300), legs: z.enum(['four', 'pedestal', 'sides']) }),
+  z.strictObject({ form: z.literal('seat'), kind: z.enum(['chair', 'office', 'stool', 'armchair', 'sofa', 'corner', 'bench']), seat: size, places: z.number().int().min(1).max(12), longEnd: z.enum(['left', 'right']) }),
+  z.strictObject({ form: z.literal('vent'), louvre: z.enum(['level', 'upright', 'grid', 'round']), spacing: z.number().min(5).max(200), flow: z.enum(['supply', 'return']) }),
+  z.strictObject({ form: z.literal('unit'), kind: z.enum(UNIT_KINDS) }),
+  z.strictObject({ form: z.literal('model'), modelId }),
+]);
+export type ItemSpec = z.infer<typeof itemSpecSchema>;
+
+const turned = z.number().min(-360).max(360);
+/** Where an item is. Positions are of its middle, and it moves with whatever it is attached to. */
+export const placeSchema = z.discriminatedUnion('on', [
+  /** `height` is above the finished floor there, including a platform. */
+  z.strictObject({ on: z.literal('floor'), at: point, rotation: turned, height: coordinate }),
+  /** `drop` is from the lowest ceiling there down to the top of the item. Negative reaches into the ceiling. */
+  z.strictObject({ on: z.literal('ceiling'), at: point, rotation: turned, drop: coordinate }),
+  /** `along` is from the wall's start, and `gap` is between the wall and the back of the item. */
+  z.strictObject({ on: z.literal('wall'), wallId, side: z.enum(['left', 'right']), along: z.number().min(0).max(2 * MAX_COORDINATE), height: coordinate, gap: z.number().min(0).max(MAX_COORDINATE) }),
+  /** In a cut-out. `along` is from its edge nearest the wall's start, and `height` from its bottom. */
+  z.strictObject({ on: z.literal('opening'), openingId, side: z.enum(['left', 'right']), along: z.number().min(0).max(MAX_COORDINATE), height: z.number().min(0).max(MAX_COORDINATE) }),
+  /**
+   * On a side of a beam or underneath it. `along` is from where the beam starts. On a side, `height` is from the beam's
+   * lower edge up to the bottom of the item. Underneath, it is from there down to its top.
+   */
+  z.strictObject({ on: z.literal('beam'), beamId: elementId, side: z.enum(['left', 'right', 'under']), along: z.number().min(0).max(2 * MAX_COORDINATE), height: coordinate }),
+  /** On another item, in that item's own directions from its middle. `height` is above the surface it stands on. */
+  z.strictObject({ on: z.literal('item'), hostId: elementId, x: coordinate, y: coordinate, height: coordinate, rotation: turned }),
+]);
+export type Place = z.infer<typeof placeSchema>;
+
 const elementBase = { name: nameSchema, locked: z.boolean() };
 const degrees = z.number().min(-360).max(360);
 const shapes = {
@@ -208,17 +270,25 @@ const shapes = {
     ...elementBase, kind: z.literal('stair'), at: point, rotation: degrees, width: size, risers: z.number().int().min(2).max(100), going: size, rise: size,
     turn: z.enum(['none', 'left', 'right']), after: z.number().int().min(1).max(100), style: z.enum(['solid', 'open']), materialId: materialId.nullable(),
   }),
+  /** Furniture, appliances and services. The front faces down the plan at rotation 0. */
+  item: z.strictObject({
+    ...elementBase, kind: z.literal('item'), place: placeSchema, size: z.strictObject({ width: size, depth: size, height: size }), spec: itemSpecSchema,
+    /** Whether dropping it on other furniture puts it on top. */
+    rests: z.boolean(),
+    /** A material for each part that has been given one. */
+    finishes: z.record(z.string().regex(/^[a-z]+\d*$/).max(20), materialId),
+  }),
 };
 const withId = { id: elementId };
 /** Everything that stands apart from walls. */
 export const elementSchema = z.discriminatedUnion('kind', [
-  shapes.platform.extend(withId), shapes.ceiling.extend(withId), shapes.column.extend(withId), shapes.beam.extend(withId), shapes.stair.extend(withId),
+  shapes.platform.extend(withId), shapes.ceiling.extend(withId), shapes.column.extend(withId), shapes.beam.extend(withId), shapes.stair.extend(withId), shapes.item.extend(withId),
 ]);
 export type Element = z.infer<typeof elementSchema>;
 const unnamed = { name: true, locked: true } as const;
 /** An element that has no identity yet. */
 export const newElementSchema = z.discriminatedUnion('kind', [
-  shapes.platform.omit(unnamed), shapes.ceiling.omit(unnamed), shapes.column.omit(unnamed), shapes.beam.omit(unnamed), shapes.stair.omit(unnamed),
+  shapes.platform.omit(unnamed), shapes.ceiling.omit(unnamed), shapes.column.omit(unnamed), shapes.beam.omit(unnamed), shapes.stair.omit(unnamed), shapes.item.omit(unnamed),
 ]);
 export type NewElement = z.infer<typeof newElementSchema>;
 
@@ -239,7 +309,7 @@ const floor = z.strictObject({
   underlay: underlay.nullable(),
 });
 
-export const assetSchema = z.strictObject({
+const imageAsset = z.strictObject({
   id: assetId,
   fileName: z.string(),
   mimeType: z.string(),
@@ -247,6 +317,19 @@ export const assetSchema = z.strictObject({
   pixelHeight: z.number().int().positive(),
   byteSize: z.number().int().positive(),
 });
+/** An imported 3D model, stored as GLB. */
+const modelAsset = z.strictObject({ id: assetId, fileName: z.string(), mimeType: z.literal('model/gltf-binary'), triangles: z.number().int().positive(), byteSize: z.number().int().positive() });
+export const assetSchema = z.union([imageAsset, modelAsset]);
+
+export const modelSchema = z.strictObject({
+  id: modelId, name: nameSchema, assetId,
+  /** The real size that it was imported at. */
+  size: z.strictObject({ width: size, depth: size, height: size }),
+  /** Seen from above, as fractions of the width and depth from the middle. */
+  outline: z.array(z.strictObject({ x: z.number().min(-0.5).max(0.5), y: z.number().min(-0.5).max(0.5) })).min(3).max(200),
+  parts: z.array(z.strictObject({ name: z.string().max(MAX_NAME_LENGTH), colour: hex })).min(1).max(40),
+});
+export type ItemModel = z.infer<typeof modelSchema>;
 
 export const projectSchema = z.strictObject({
   schemaVersion: z.literal(SCHEMA_VERSION),
@@ -258,6 +341,7 @@ export const projectSchema = z.strictObject({
   floors: z.record(floorId, floor),
   assets: z.record(assetId, assetSchema),
   materials: z.record(materialId, materialSchema),
+  models: z.record(modelId, modelSchema),
 });
 
 export type Project = z.infer<typeof projectSchema>;
@@ -269,3 +353,9 @@ export type RoomRecord = z.infer<typeof room>;
 export type Group = z.infer<typeof group>;
 export type Underlay = z.infer<typeof underlay>;
 export type AssetMeta = z.infer<typeof assetSchema>;
+export type ImageMeta = z.infer<typeof imageAsset>;
+/** A stored picture, and not a model. */
+export const imageIn = ({ assets }: Pick<Project, 'assets'>, id: AssetMeta['id'] | null | undefined): ImageMeta | undefined => {
+  const asset = id ? assets[id] : undefined;
+  return asset && 'pixelWidth' in asset ? asset : undefined;
+};

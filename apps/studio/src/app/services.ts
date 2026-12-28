@@ -1,6 +1,7 @@
-import { IndexedDbRepository, type ProjectRepository, type SaveResult } from '@house/persistence';
+import { IndexedDbLibrary, IndexedDbRepository, type LibraryRepository, type ProjectRepository, type SaveResult } from '@house/persistence';
 
 export const repository: ProjectRepository = new IndexedDbRepository();
+export const library: LibraryRepository = new IndexedDbLibrary();
 export const unique = () => crypto.randomUUID();
 
 export function describeSaveProblem(result: Exclude<SaveResult, { status: 'ok' }>): string {

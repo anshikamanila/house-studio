@@ -8,6 +8,7 @@ export * from './image.ts';
 export * from './openings.ts';
 export * from './shape.ts';
 export * from './snap.ts';
+export * from './storage.ts';
 export * from './structure.ts';
 export * from './tiles.ts';
 export * from './tolerance.ts';

@@ -2,9 +2,10 @@ import {
   EPS_LENGTH, add, along, boundsOf, centreOf, cross, deriveFloor, distance, dot, insidePoint, leftOf, placeOnWall, scale, subtract, unit, type Bounds, type Point,
 } from '@house/geometry';
 import {
-  activeRooms, copyFragment, footprintOf, lengthText, nameOf, roomAt,
+  activeRooms, copyFragment, footprintOf, itemFrame, lengthText, standsOn, nameOf, roomAt,
   type DisplayUnit, type Element, type ElementId, type Floor, type FloorId, type Fragment, type Opening, type OpeningId, type RoomId, type SingleCommand, type WallId,
 } from '@house/model';
+import { dragItem } from './placing.ts';
 import { groupOf, outlineOf, type Selection } from './selection.ts';
 
 /** An edit ready to run, or the reason it cannot be made. */
@@ -45,7 +46,15 @@ export function elementsIn(floor: Floor, items: readonly Selection[]): Element[]
 }
 const followsRoom = (element: Element) => 'outline' in element && element.outline.kind === 'room';
 /** Elements that have a place of their own. The others follow a room. */
-export const turnable = (floor: Floor, items: readonly Selection[]) => elementsIn(floor, items).filter((element) => !followsRoom(element));
+export const turnable = (floor: Floor, items: readonly Selection[]) => {
+  const walls = new Set<string>(wallsIn(floor, items));
+  const openings = new Set<string>(items.flatMap((item) => (item.kind === 'opening' ? [item.id] : [])));
+  // An item on a wall or in an opening that is chosen too goes with it.
+  const carried = (element: Element) => element.kind === 'item' && ((element.place.on === 'wall' && walls.has(element.place.wallId))
+    || (element.place.on === 'opening' && (openings.has(element.place.openingId) || walls.has(floor.openings[element.place.openingId]?.wallId ?? ''))));
+  return elementsIn(floor, items).filter((element) => !followsRoom(element) && !carried(element));
+};
+const hangs = (element: Element) => element.kind === 'item' && (element.place.on === 'wall' || element.place.on === 'opening' || element.place.on === 'beam');
 
 export function boundsOfItems(floor: Floor, items: readonly Selection[]): Bounds | null {
   const walls = wallsIn(floor, items).map((id): Selection => ({ kind: 'wall', id }));
@@ -105,6 +114,11 @@ export function planSlide(floor: Floor, id: OpeningId, by: number, up: number, g
 export function planDrag(floor: Floor, items: readonly Selection[], by: Point, grid: number | null): Plan {
   const step = (value: number) => (grid ? Math.round(value / grid) * grid : value);
   const [only] = items;
+  const item = items.length === 1 && only?.kind === 'element' ? floor.elements[only.id] : undefined;
+  if (item?.kind === 'item') {
+    const dragged = dragItem(floor, item, by, { reach: 150, snap: grid !== null, grid });
+    return 'message' in dragged ? refuse(dragged.message, item.id) : plan({ type: 'element.set', floorId: floor.id, element: dragged.item });
+  }
   const wall = items.length === 1 && only?.kind === 'wall' && isJoined(floor, only.id) ? deriveFloor(floor).walls.get(only.id) : undefined;
   if (!wall) return planMove(floor, items, { x: step(by.x), y: step(by.y) });
   return plan({ type: 'wall.move', floorId: floor.id, wallId: wall.id as WallId, sideways: step(dot(by, leftOf(wall.direction))) });
@@ -118,6 +132,8 @@ export function planTurn(floor: Floor, items: readonly Selection[], angle: numbe
   if (wallIds.length + elements.length === 0 || !box) return refuse('Select walls, a room or an element to turn. Doors, windows and cut-outs turn with their wall.');
   const [loose] = looseOpenings(floor, items);
   if (loose) return refuse('A door, window or cut-out turns with its wall. Select the wall as well.', loose.id);
+  const hung = elements.find(hangs);
+  if (hung) return refuse(`${hung.name} is attached to a wall and turns with it.`, hung.id);
   const turn = { by: ORIGIN, angle, about: about ?? centreOf(box) };
   return plan(
     ...(wallIds.length > 0 ? [{ type: 'walls.transform' as const, floorId: floor.id, wallIds, ...turn }] : []),
@@ -148,6 +164,10 @@ const addOpening = (floorId: FloorId, wallId: WallId, { kind, width, height, sil
 export function planDuplicateBeside(floor: Floor, items: readonly Selection[], unit: DisplayUnit): Plan {
   const box = boundsOfItems(floor, items);
   if (wallsIn(floor, items).length > 0 && box) return planDuplicate(floor, items, { x: box.maxX - box.minX + 1000, y: 0 });
+  const [only] = elementsIn(floor, items);
+  const frame = items.length === 1 && only?.kind === 'item' ? itemFrame(floor, only) : null;
+  // Beside itself, along the wall if it is on one.
+  if (frame && only?.kind === 'item') return planDuplicate(floor, items, { x: Math.cos(frame.angle) * (only.size.width + 100), y: Math.sin(frame.angle) * (only.size.width + 100) });
   if (box && elementsIn(floor, items).length > 0) return planDuplicate(floor, items, { x: box.maxX - box.minX + 100, y: 0 });
   const [opening, second] = looseOpenings(floor, items);
   if (!opening) return refuse('Nothing here can be duplicated.');
@@ -266,7 +286,7 @@ export interface Deletion {
 
 const count = (n: number, one: string) => `${n} ${one}${n === 1 ? '' : 's'}`;
 const COUNTED: Record<Element['kind'], [string, string]> = {
-  platform: ['platform', 'platforms'], ceiling: ['false ceiling', 'false ceilings'], column: ['column', 'columns'], beam: ['beam', 'beams'], stair: ['flight of stairs', 'flights of stairs'],
+  platform: ['platform', 'platforms'], ceiling: ['false ceiling', 'false ceilings'], column: ['column', 'columns'], beam: ['beam', 'beams'], stair: ['flight of stairs', 'flights of stairs'], item: ['item', 'items'],
 };
 const list = (parts: string[]) => (parts.length < 2 ? parts.join('') : `${parts.slice(0, -1).join(', ')} and ${parts.at(-1) ?? ''}`);
 
@@ -284,7 +304,11 @@ export function planDelete(floor: Floor, items: readonly Selection[]): Deletion 
   const staying = new Set([...rooms].filter(([id]) => !chosenRooms.includes(id)).flatMap(([, room]) => room.boundary));
   const walls = wallsIn(floor, items).filter((id) => chosen.has(id) || !staying.has(id));
   const loose = looseOpenings(floor, items).filter((opening) => !walls.includes(opening.wallId));
-  const elements = elementsIn(floor, items);
+  const removed = new Set<string>([...walls, ...loose.map((opening) => opening.id), ...Object.values(floor.openings).filter((opening) => walls.includes(opening.wallId)).map((opening) => opening.id)]);
+  const chosenElements = new Set(elementsIn(floor, items));
+  // What hangs on or stands on something goes with it.
+  const elements = Object.values(floor.elements).filter((element) => chosenElements.has(element) || (element.kind === 'item' && (
+    (element.place.on === 'wall' && removed.has(element.place.wallId)) || (element.place.on === 'opening' && removed.has(element.place.openingId)) || [...chosenElements].some((host) => standsOn(floor, element.id, host.id)))));
   if (walls.length + loose.length + elements.length === 0) return { message: 'Every wall around this room also belongs to another room. Delete a wall to join them.' };
 
   const gone = new Set<string>(walls);
@@ -293,7 +317,7 @@ export function planDelete(floor: Floor, items: readonly Selection[]): Deletion 
   const parts = [
     walls.length > 0 && count(walls.length, 'wall'),
     ...(['door', 'window', 'cutout'] as const).map((kind) => [openings.filter((opening) => opening.kind === kind).length, nameOf({ kind })] as const).map(([n, name]) => n > 0 && count(n, name)),
-    ...Object.entries(COUNTED).map(([kind, [one, many]]) => [elements.filter((element) => element.kind === kind).length, one, many] as const).map(([n, one, many]) => n > 0 && `${n} ${n === 1 ? one : many}`),
+    ...Object.entries(COUNTED).map(([kind, [one, many]]) => [elements.filter((element) => element.kind === kind).length, one, many] as const).map(([n, one, many]) => n > 0 && (n === 1 && one === 'item' ? elements.find((element) => element.kind === 'item')?.name ?? '' : `${n} ${n === 1 ? one : many}`)),
   ].filter((part) => part !== false);
   const summary = `Deleted ${list(parts)}`;
   const opened = [...rooms].filter(([, room]) => room.boundary.some((id) => gone.has(id))).map(([id]) => floor.rooms[id]?.name ?? '');

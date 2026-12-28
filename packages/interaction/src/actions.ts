@@ -92,11 +92,12 @@ export const OTHER_KEYS: readonly { name: string; shortcut: string }[] = [
   { name: 'Select tool', shortcut: 'V' }, { name: 'Wall tool', shortcut: 'W' }, { name: 'Room tool', shortcut: 'R' },
   { name: 'Door tool', shortcut: 'D' }, { name: 'Window tool', shortcut: 'N' }, { name: 'Measure tool', shortcut: 'M' },
   { name: 'Tiles tool', shortcut: 'T' }, { name: 'Finishes tool', shortcut: 'F' }, { name: 'Partition tool', shortcut: 'P' }, { name: 'Cut-out tool', shortcut: 'C' },
-  { name: 'Platform tool', shortcut: 'E' }, { name: 'Ceiling tool', shortcut: 'G' }, { name: 'Column tool', shortcut: 'K' }, { name: 'Beam tool', shortcut: 'B' }, { name: 'Stairs tool', shortcut: 'S' },
+  { name: 'Platform tool', shortcut: 'E' }, { name: 'Ceiling tool', shortcut: 'G' }, { name: 'Column tool', shortcut: 'K' }, { name: 'Beam tool', shortcut: 'B' }, { name: 'Stairs tool', shortcut: 'S' }, { name: 'Furniture tool', shortcut: 'I' },
   { name: 'Undo', shortcut: 'Mod+Z' }, { name: 'Redo', shortcut: 'Mod+Shift+Z' },
   { name: 'Leave the current mode, then clear the selection', shortcut: 'Escape' },
   { name: 'Move by one grid step', shortcut: 'Arrow keys' }, { name: 'Move by ten grid steps', shortcut: 'Shift+Arrow keys' }, { name: 'Move by 1 mm', shortcut: 'Alt+Arrow keys' },
   { name: 'Add to or remove from the selection', shortcut: 'Shift+Click' }, { name: 'Choose the next item underneath', shortcut: 'Click again' },
+  { name: 'Turn what is being placed', shortcut: 'Shift+, or .' }, { name: 'Place several of the same item', shortcut: 'Shift+Click' },
   { name: 'Duplicate while dragging', shortcut: 'Alt+Drag' }, { name: 'Drag or draw without snapping', shortcut: 'Mod+Drag' },
   { name: 'Move the view', shortcut: 'Space+Drag' }, { name: 'Zoom', shortcut: 'Mod+Scroll' }, { name: 'Show this list', shortcut: '?' },
 ];

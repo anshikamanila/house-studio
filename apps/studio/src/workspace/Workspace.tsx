@@ -19,6 +19,8 @@ import type { Session } from '../state/session.ts';
 import { Button, Dialog, DialogActions, ErrorText } from '../ui/controls.tsx';
 import { ThemeButton } from '../ui/ThemeButton.tsx';
 import { ImagesContext } from '../materials/images.ts';
+import { useModelFiles } from '../models/scenes.ts';
+import { LibraryPanel } from '../library/LibraryPanel.tsx';
 import { useMaterialPhotos } from '../materials/textures.ts';
 import { WallView } from '../wallview/WallView.tsx';
 import { FloorBar } from './FloorBar.tsx';
@@ -43,6 +45,8 @@ export function Workspace({ session, onReload }: { session: Session; onReload: (
   const { bitmap, missing } = useImage(project.id, floor.underlay?.assetId, session.images);
   const [showVersions, setShowVersions] = useState(false);
   useMaterialPhotos(project.id, project, session.images);
+  useModelFiles(project.id, shown, session.images);
+  const library = useStore(editor.store, (state) => state.library);
   const mode = useStore(editor.store, (state) => state.mode);
   const face = useStore(editor.store, (state) => state.face);
   const [showMaterials, setShowMaterials] = useState(false);
@@ -181,6 +185,7 @@ export function Workspace({ session, onReload }: { session: Session; onReload: (
 
       <div className="flex min-h-0 flex-1">
         <ToolPalette editor={editor} />
+        <ImagesContext value={session.images}>{library && <LibraryPanel editor={editor} projectId={project.id} unit={shown.settings.displayUnit} />}</ImagesContext>
         <main className="flex min-w-0 flex-1 flex-col">
           <FloorBar editor={editor} project={shown} floorId={floorId} />
           <div data-views className="relative min-h-0 flex-1">
@@ -259,9 +264,10 @@ const HINTS: Partial<Record<Tool, string>> = {
   column: 'Click to place a column.',
   beam: 'Click where the beam starts and ends.',
   stair: 'Click where the first step begins. The arrow shows the way up.',
+  item: 'Choose something in the library, then click where it goes. Hold Shift to place more of them.',
   measure: 'Click two points to measure between them.',
   tiles: 'Click a room to tile its floor, or a wall to tile that side of it.',
-  paint: 'Click a room, a wall, an opening or an element to choose its finish.',
+  paint: 'Click a room, a wall, an opening, an item or an element to choose its finish.',
   calibrate: 'Click two points on the image that are a known distance apart.',
 };
 

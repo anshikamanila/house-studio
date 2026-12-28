@@ -2,7 +2,7 @@
 
 Browser-based architectural planning and interior design application. Desktop first, local first.
 
-**Current state: Phases 0 to 8 (plan, floors, versions, exact editing, 3D, wall view, architectural elements, finishes, tiles) are built. Phase 9 (furniture and library) is next.** The log in `docs/ROADMAP.md` lists known limitations.
+**Current state: Phases 0 to 9 (plan, floors, versions, exact editing, 3D, wall view, architectural elements, finishes, tiles, furniture and library) are built. Phase 10 (light and Virtual Mode) is next.** Items can also hang from bare ceilings and attach to beams. The log in `docs/ROADMAP.md` lists known limitations.
 
 ## Read first
 
@@ -59,6 +59,7 @@ Do not add controls that do nothing, "coming soon" items, hardcoded results or i
 - `packages/model`: schema, `defaults.ts` for new items, `elements.ts` for platforms, ceilings, columns, beams and stairs, commands, wall topology, room identity, history, reading stored files
 - `packages/interaction`: selection, edit plans (move, copy, align, delete), typed rooms, and the one action list. Every view must use it
 - `packages/finishes`: starter materials, surfaces and areas, tile layouts, quantities. Start at `surfaces.ts`
+- `packages/furniture`: the starter catalogue, items built from their values, warnings, personal definitions. Start at `buildItem` in `build.ts`
 - `packages/scene3d`: walls, surfaces, door and window parts, platforms, ceilings, columns, beams and stairs as mesh data; walking and collision
 - `packages/persistence`: repository interface, IndexedDB and in-memory versions, backup files, image checks
 - `apps/studio/src/plan2d`: `editor.ts` (tools, no DOM), `draw.ts` (canvas drawing), `PlanCanvas.tsx` (input), `newItems.ts` and `ToolOptions.tsx` (what a tool places next)
@@ -68,6 +69,7 @@ Do not add controls that do nothing, "coming soon" items, hardcoded results or i
 - `apps/studio/src/wallview`: the straight-on wall view
 - `apps/studio/src/materials`: drawn textures and painting finishes on 2D canvases
 - `apps/studio/src/inspector`: property panels; `FinishPanel.tsx` for colours and tiles, `BuildPanels.tsx` for walls and openings, `ElementPanel.tsx` for the rest
+- `apps/studio/src/library`: library panel, import dialog, personal items; `apps/studio/src/models`: reading GLB, glTF and OBJ files
 - `apps/studio/src/state`: open-project session and autosave
 - `apps/studio/e2e`: browser tests; `helpers.ts` draws by plan coordinates and reads saved data
 - `tests/tools/large-plan.ts`: 312 walls and 100 doors, for measuring speed; `measure-move.ts` times moving 512 items; `measure-3d.ts` times 3D

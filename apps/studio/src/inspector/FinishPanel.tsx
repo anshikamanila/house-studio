@@ -1,11 +1,12 @@
 import {
   PAINTS, STARTERS, TILE_SIZES, bestCentring, ceramic, countTiles, layoutOf, newTiling, paint, plainFinish, rgbOf, roomFaces, roomOnSide, sameRef, surfacesOf, type Surface,
 } from '@house/finishes';
+import { partsOf } from '@house/furniture';
 import { deriveFloor } from '@house/geometry';
 import { wallNumber, type Selection } from '@house/interaction';
 import {
   areaText, finishOf, lengthText, stairHoles,
-  type FaceRef, type Finish, type Floor, type Material, type Project, type SingleCommand, type SurfaceRef, type Tiling, type WallId,
+  type FaceRef, type Finish, type Floor, type Item, type Material, type Project, type SingleCommand, type SurfaceRef, type Tiling, type WallId,
 } from '@house/model';
 import { useState } from 'react';
 import { useStore } from 'zustand';
@@ -51,6 +52,8 @@ export function FinishPanel({ items, ...props }: PanelProps & { items: readonly 
   }
   if (first.kind === 'element') {
     const elements = items.flatMap((item) => (item.kind === 'element' ? floor.elements[item.id] ?? [] : []));
+    const pieces = elements.filter((element) => element.kind === 'item');
+    if (pieces.length > 0) return pieces.length === elements.length ? <ItemFinish {...props} items={pieces} /> : <p className="text-sm">Choose only furniture, or only parts of the building, to give them a finish.</p>;
     const refs = elements.map((element): SurfaceRef => ({ on: 'element', elementId: element.id }));
     // Only flat areas can be tiled.
     const areas = elements.every((element) => 'outline' in element);
@@ -74,6 +77,40 @@ export function FinishPanel({ items, ...props }: PanelProps & { items: readonly 
   const inner = roomOf(floor, { wallId: first.id, side: 'left' }) ? 'left' : 'right';
   const face: FaceRef = chosenFace?.wallId === first.id ? chosenFace : { wallId: first.id, side: inner };
   return <WallFinish key={`${face.wallId} ${face.side}`} {...props} face={face} />;
+}
+
+/** Each part of an item has its own finish. Several items show the parts that they all have. */
+function ItemFinish({ items, ...props }: PanelProps & { items: readonly Item[] }) {
+  const { project, floor } = props;
+  const lists = items.map((item) => partsOf(project, item));
+  const parts = (lists[0] ?? []).filter(({ key }) => lists.every((list) => list.some((each) => each.key === key)));
+  const [chosen, setChosen] = useState<string | null>(null);
+  const part = parts.find(({ key }) => key === chosen) ?? parts[0];
+  if (!part) return <p className="text-sm">These items have no parts in common. Choose one of them.</p>;
+  const [first] = items;
+  const swatch = (key: string, colour: string) => {
+    const id = first?.finishes[key];
+    return (id && project.materials[id]) ?? paint(colour);
+  };
+  return (
+    <>
+      <Section title="Part">
+        <ul className="flex flex-col gap-1">
+          {parts.map(({ key, name, standard }) => (
+            <li key={key}>
+              <button
+                type="button" aria-pressed={key === part.key} onClick={() => { setChosen(key); }}
+                className={`flex w-full cursor-pointer items-center gap-2 rounded border px-2 py-1.5 text-left text-sm font-medium ${key === part.key ? 'border-accent' : 'border-transparent hover:bg-hover'}`}
+              >
+                <Swatch material={swatch(key, standard.colour)} />{name}
+              </button>
+            </li>
+          ))}
+        </ul>
+      </Section>
+      <FinishEditor key={part.key} {...props} refs={items.filter((item) => item.id in floor.elements).map((item): SurfaceRef => ({ on: 'element', elementId: item.id, part: part.key }))} on="opening" />
+    </>
+  );
 }
 
 function roomOf(floor: Floor, { wallId, side }: FaceRef) {

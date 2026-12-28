@@ -13,14 +13,14 @@ import { describePlan, floorBelow, type Editor, type Tool } from './editor.ts';
 const OVER = { number: 'text', move: 'move', turn: 'grab' };
 const heldKeys = (event: React.PointerEvent) => ({ shift: event.shiftKey, alt: event.altKey, mod: event.metaKey || event.ctrlKey });
 const CURSOR: Record<Tool, string> = {
-  select: 'default', wall: 'crosshair', room: 'crosshair', door: 'crosshair', window: 'crosshair', cutout: 'crosshair', partition: 'crosshair', platform: 'crosshair', ceiling: 'crosshair', column: 'crosshair', beam: 'crosshair', stair: 'crosshair', measure: 'crosshair', tiles: 'pointer', paint: 'pointer', calibrate: 'crosshair',
+  select: 'default', wall: 'crosshair', room: 'crosshair', door: 'crosshair', window: 'crosshair', cutout: 'crosshair', partition: 'crosshair', platform: 'crosshair', ceiling: 'crosshair', column: 'crosshair', beam: 'crosshair', stair: 'crosshair', item: 'copy', measure: 'crosshair', tiles: 'pointer', paint: 'pointer', calibrate: 'crosshair',
 };
 
 /** Shows the plan and passes raw input to the editor. Konva only draws; it receives no events. */
 export function PlanCanvas({ editor, project, floor, image }: { editor: Editor; project: Project; floor: Floor; image: ImageBitmap | null }) {
   const box = useRef<HTMLDivElement>(null);
   const state = useStore(editor.store);
-  const { grid, dimensions, finishes, below: showBelow, show } = useStore(preferences);
+  const { grid, dimensions, finishes, warnings, below: showBelow, show } = useStore(preferences);
   const below = showBelow ? floorBelow(project, floor.id) : null;
   const theme = useTheme((each) => each.theme);
   const [panning, setPanning] = useState(false);
@@ -33,9 +33,9 @@ export function PlanCanvas({ editor, project, floor, image }: { editor: Editor; 
   const colours = useMemo(() => readColours(), [theme]);
   const { view, size } = state;
   const scene = useMemo<Scene>(
-    () => ({ project, floor, below, view, size, colours, image, grid, dimensions, finishes, show }),
+    () => ({ project, floor, below, view, size, colours, image, grid, dimensions, finishes, warnings: warnings && !state.dragging, show }),
     // eslint-disable-next-line react-hooks/exhaustive-deps -- drawn again once a font or a picture has loaded
-    [project, floor, below, view, size, colours, image, grid, dimensions, finishes, show, fontReady, photos],
+    [project, floor, below, view, size, colours, image, grid, dimensions, finishes, warnings, state.dragging, show, fontReady, photos],
   );
 
   useEffect(() => {

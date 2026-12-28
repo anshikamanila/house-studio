@@ -4,11 +4,12 @@ import {
 } from '@house/geometry';
 import {
   actionForKey, allItems, boundsOfItems, categoryOf, copyItems, exists, groupOf, includes, isJoined, itemsAt, itemsInBox, lockable, nextUnder, planAlign,
-  cornersOf, outlineOf, planCorner, planDelete, planDistribute, planDuplicate, planDuplicateBeside, planMove, planPaste, planTurn, toggle, turnable, wallsIn, withGroups,
+  cornersOf, dragItem, outlineOf, placeAt, slideItem, planCorner, planDelete, planDistribute, planDuplicate, planDuplicateBeside, planMove, planPaste, planTurn, toggle, turnable, wallsIn, withGroups,
   type ActionId, type Alignment, type Clip, type KeyPress, type Plan, type Segment, type Selection, type SelectionFilter,
 } from '@house/interaction';
+import { planAdding, type Definition } from '@house/furniture';
 import {
-  activeRooms, floorAbove, fresh, parseLength, positionAlong, roomAt,
+  activeRooms, floorAbove, fresh, imageIn, parseLength, positionAlong, roomAt,
   type Command, type CommandError, type Element, type ElementId, type FaceRef, type Floor, type FloorId, type History, type NewElement, type OpeningId, type Outline, type Project, type RoomId, type SingleCommand, type Vertex, type WallId,
 } from '@house/model';
 import { createStore, type StoreApi } from 'zustand';
@@ -19,7 +20,7 @@ import { dimensionAt, type Dimension } from './dimensions.ts';
 import { FIRST_OPTIONS, OPENING_TOOLS, newOpening, partitionOf, type NewOpening, type OpeningKind, type ToolOptions } from './newItems.ts';
 import { fitView, pan, toPlan, toScreen, zoomAt, type Size, type View } from './view.ts';
 
-export type Tool = 'select' | 'wall' | 'room' | 'door' | 'window' | 'cutout' | 'partition' | 'platform' | 'ceiling' | 'column' | 'beam' | 'stair' | 'measure' | 'tiles' | 'paint' | 'calibrate';
+export type Tool = 'select' | 'wall' | 'room' | 'door' | 'window' | 'cutout' | 'partition' | 'platform' | 'ceiling' | 'column' | 'beam' | 'stair' | 'item' | 'measure' | 'tiles' | 'paint' | 'calibrate';
 /** What the main area shows. Selection and editing are shared by all of them. */
 export type Mode = 'plan' | 'split' | '3d' | 'wall';
 /** Tools that draw on the plan and need to see it. */
@@ -65,6 +66,14 @@ export interface EditorState {
   floorId: FloorId;
   tool: Tool;
   options: ToolOptions;
+  /** What the Furniture tool places next. */
+  held: Definition | null;
+  /** How far it was turned by hand, in radians. Until then it turns with the wall it comes near. */
+  turned: number;
+  /** True while something is being dragged in from the library. */
+  dropping: boolean;
+  /** Whether the library is open. */
+  library: boolean;
   selected: readonly Selection[];
   /** A selection box being drawn. Left to right takes what is inside; right to left, what it touches. */
   box: { from: Point; to: Point } | null;
@@ -113,6 +122,12 @@ export interface Editor {
   dropHidden: () => void;
   setTool: (tool: Tool) => void;
   setOptions: (change: Partial<ToolOptions>) => void;
+  /** Takes something from the library, to be placed with a click or by letting go of it. */
+  hold: (definition: Definition, dropping?: boolean) => void;
+  turnHeld: (quarters: 1 | -1) => void;
+  /** Shows what a click at a point of the plan would place, in every view. */
+  tryHeld: (at: Point | null) => void;
+  setLibrary: (open: boolean) => void;
   select: (...items: Selection[]) => void;
   resize: (size: Size) => void;
   fit: () => void;
@@ -157,7 +172,7 @@ export interface Editor {
   /** Places a door, window or cut-out from a view other than the plan. `middle` is measured from the wall's start. */
   addOpening: (face: FaceRef, middle: number, kind: OpeningKind) => string | null;
   /** Chooses what was clicked in 3D or in a wall view, using the current tool. */
-  pick: (item: Selection | null, options: { shift: boolean; face?: FaceRef; middle?: number }) => void;
+  pick: (item: Selection | null, options: { shift: boolean; face?: FaceRef; middle?: number; at?: Point }) => void;
   /** Shows what a plan would do while something is dragged in another view, and then does it. */
   tryPlan: (plan: Plan | null) => void;
   run: (command: Command) => CommandError | null;
@@ -187,7 +202,7 @@ export function createEditor(session: Session, preferences: StoreApi<Preferences
 
   const store = createStore<EditorState>(() => ({
     floorId: firstFloor,
-    tool: 'select', options: FIRST_OPTIONS, selected: [], box: null, menu: null, dimension: null, over: null, overBin: false, clip: null, question: null, message: null, detail: 0, mode: 'plan', face: null, tab: 'size', finishKind: 'tiles', view: { scale: 0.08, x: 100, y: 700 }, size: { width: 0, height: 0 }, pointer: null, snapped: null,
+    tool: 'select', options: FIRST_OPTIONS, held: null, turned: 0, dropping: false, library: false, selected: [], box: null, menu: null, dimension: null, over: null, overBin: false, clip: null, question: null, message: null, detail: 0, mode: 'plan', face: null, tab: 'size', finishKind: 'tiles', view: { scale: 0.08, x: 100, y: 700 }, size: { width: 0, height: 0 }, pointer: null, snapped: null,
     draft: null, typed: ['', ''], preview: null, dragging: false, elsewhere: false, notice: null,
   }));
   const { getState: get, setState: set } = store;
@@ -225,7 +240,7 @@ export function createEditor(session: Session, preferences: StoreApi<Preferences
     const { select, show } = preferences.getState();
     return {
       walls: select.walls && show.walls, doors: select.doors && show.doors, windows: select.windows && show.windows,
-      cutouts: select.cutouts && show.cutouts, elements: select.elements && show.elements, ceilings: select.ceilings && show.ceilings, rooms: select.rooms && show.rooms, image: select.image,
+      cutouts: select.cutouts && show.cutouts, elements: select.elements && show.elements, ceilings: select.ceilings && show.ceilings, furniture: select.furniture && show.furniture, services: select.services && show.services, rooms: select.rooms && show.rooms, image: select.image,
     };
   }
   // Undo and redo also change the project.
@@ -348,6 +363,39 @@ export function createEditor(session: Session, preferences: StoreApi<Preferences
     return fresh.stair(at, above ? above.elevation - current.elevation : current.ceilingHeight);
   }
 
+  // ---- Furniture -----------------------------------------------------------
+
+  const HOLD_IT = 'Choose something in the library first.';
+  /** How items look for walls and neighbours. A few pixels, but at least a hand's width. */
+  const placing = () => ({ reach: Math.min(400, Math.max(100, snapTolerance())), snap: snaps().wall, grid: snaps().grid ? project().settings.gridSpacing : null });
+
+  /** What placing the held thing at a point amounts to. */
+  function heldAt(point: Point) {
+    const { held: thing, turned, floorId } = get();
+    if (!thing) return { message: HOLD_IT };
+    const placed = placeAt(floor(), { ...thing, beams: thing.spec.form === 'vent' }, point, { ...placing(), angle: turned, turn: turned === 0 });
+    if ('message' in placed) return placed;
+    const size = placed.size ?? thing.size;
+    return { commands: planAdding(project(), floorId, thing, placed.place, size), element: { kind: 'item' as const, place: placed.place, size, spec: thing.spec, rests: thing.rests, finishes: thing.finishes ?? {} } };
+  }
+
+  /** Places the held thing and chooses it. With `more`, another can be placed straight after. */
+  function placeHeld(point: Point, more: boolean): boolean {
+    const found = heldAt(point);
+    set({ preview: null, dropping: false });
+    if ('message' in found) {
+      editor.showNotice(found.message);
+      return false;
+    }
+    const before = floor().elements;
+    if (run(asCommand(found.commands))) return false;
+    const added = Object.values(floor().elements).filter((each) => !(each.id in before));
+    // What came with it, such as the pillows on a bed, goes where it goes.
+    const main = added.filter((each) => each.kind !== 'item' || each.place.on !== 'item' || each.place.hostId in before);
+    set({ draft: null, snapped: null, tab: 'size', selected: main.map((each) => ({ kind: 'element', id: each.id })), ...(more ? {} : { tool: 'select', held: null, turned: 0 }) });
+    return true;
+  }
+
   function place(draft: Drawn, to: Point) {
     const { from: start } = draft;
     if (draft.kind === 'beam') {
@@ -446,6 +494,11 @@ export function createEditor(session: Session, preferences: StoreApi<Preferences
     const offset = subtract(point, start);
     const [only] = items;
     if (items.length === 1 && only && !gesture.copy) {
+      const item = only.kind === 'element' ? current.elements[only.id] : undefined;
+      if (item?.kind === 'item') {
+        const dragged = dragItem(current, item, offset, placing());
+        return { snapped: null, plan: 'message' in dragged ? { ok: false, message: dragged.message, entityIds: [item.id] } : single({ type: 'element.set', floorId: current.id, element: dragged.item }) };
+      }
       if (only.kind === 'vertex') {
         const vertex = current.vertices[only.id];
         const snapped = vertex ? snapPoint({ x: vertex.x + offset.x, y: vertex.y + offset.y }, { without: new Set([only.id]) }) : null;
@@ -499,7 +552,7 @@ export function createEditor(session: Session, preferences: StoreApi<Preferences
     const allowed = filter();
     const items = itemsAt(current, point, tolerance(), allowed);
     const image = current.underlay;
-    const meta = image && project().assets[image.assetId];
+    const meta = image && imageIn(project(), image.assetId);
     if (allowed.image && image?.visible && !image.locked && meta) {
       const pixel = planToPixel(image, point);
       if (pixel.x >= 0 && pixel.y >= 0 && pixel.x <= meta.pixelWidth && pixel.y <= meta.pixelHeight) items.push({ kind: 'image' });
@@ -509,6 +562,9 @@ export function createEditor(session: Session, preferences: StoreApi<Preferences
 
   function numberAt(screen: Point): Dimension | null {
     const [only, second] = get().selected;
+    // Furniture against a wall lies under the wall's number, and a click there means the furniture. The number works again once its wall is chosen.
+    const [top] = only?.kind === 'wall' ? [] : under(toPlan(get().view, screen));
+    if (top?.kind === 'element' && floor().elements[top.id]?.kind === 'item') return null;
     return preferences.getState().dimensions ? dimensionAt(floor(), get().view, project().settings.displayUnit, screen, only?.kind === 'opening' && !second ? only.id : null) : null;
   }
 
@@ -636,7 +692,30 @@ export function createEditor(session: Session, preferences: StoreApi<Preferences
       const finishing = tool === 'tiles' || tool === 'paint';
       if (PLAN_TOOLS.includes(tool) && (mode === '3d' || mode === 'wall')) set({ mode: 'plan' });
       const keep = tool === 'select' || finishing || (mode === 'wall' && face);
-      set({ tool, notice: null, ...(finishing ? { tab: 'finish', finishKind: tool } : {}), ...(finishing || tool === 'select' ? {} : { tab: 'size' }), ...(keep ? {} : { selected: [] }) });
+      set({ tool, notice: null, held: null, turned: 0, dropping: false, ...(tool === 'item' ? { library: true } : {}), ...(finishing ? { tab: 'finish', finishKind: tool } : {}), ...(finishing || tool === 'select' ? {} : { tab: 'size' }), ...(keep ? {} : { selected: [] }) });
+    },
+    hold: (definition, dropping = false) => {
+      editor.setTool('item');
+      set({ held: definition, dropping });
+    },
+    turnHeld: (quarters) => {
+      const { draft, pointer, turned } = get();
+      // From the way it stands now, so that the first press always turns it.
+      const now = turned === 0 && draft?.kind === 'element' && draft.element.kind === 'item' && draft.element.place.on === 'floor' ? (draft.element.place.rotation * Math.PI) / 180 : turned;
+      const next = now + (quarters * Math.PI) / 2;
+      // A whole turn is not the same as not having been turned by hand.
+      set({ turned: Math.abs(next) < 1e-9 ? Math.PI * 2 : next });
+      if (draft && pointer) showHeld(pointer);
+    },
+    tryHeld: (at) => {
+      if (get().tool !== 'item' || !get().held) return;
+      const found = at && heldAt(at);
+      const result = found && 'commands' in found ? session.preview(asCommand(found.commands)) : null;
+      set({ preview: result?.ok ? result.project : null });
+    },
+    setLibrary: (library) => {
+      if (!library && get().tool === 'item') editor.setTool('select');
+      set({ library });
     },
     setOptions: (change) => {
       editor.cancel();
@@ -672,7 +751,9 @@ export function createEditor(session: Session, preferences: StoreApi<Preferences
       editor.cancel();
       const { selected, tool } = get();
       const [only] = selected;
-      const onIt = only?.kind === 'opening' && selected.length === 1 && floor().openings[only.id]?.wallId === face.wallId;
+      const element = only?.kind === 'element' ? floor().elements[only.id] : undefined;
+      const host = only?.kind === 'opening' ? only.id : element?.kind === 'item' && element.place.on === 'opening' ? element.place.openingId : null;
+      const onIt = selected.length === 1 && ((host !== null && floor().openings[host]?.wallId === face.wallId) || (element?.kind === 'item' && element.place.on === 'wall' && element.place.wallId === face.wallId));
       set({ mode: 'wall', face, ...(onIt ? {} : { selected: [{ kind: 'wall', id: face.wallId }] }), ...(PLAN_TOOLS.includes(tool) ? { tool: 'select' } : {}) });
     },
     addOpening: ({ wallId, side }, middle, kind) => {
@@ -680,10 +761,15 @@ export function createEditor(session: Session, preferences: StoreApi<Preferences
       const wanted = toGrid(middle - opening.width / 2);
       return placeOpening(wallId, kind, placeOnWall(deriveFloor(floor()), wallId, wanted, opening.width) ?? wanted, opening)?.message ?? null;
     },
-    pick: (item, { shift, face, middle }) => {
+    pick: (item, { shift, face, middle, at }) => {
       const { tool, selected } = get();
       const current = floor();
       set({ notice: null, menu: null, dimension: null });
+      if (tool === 'item') {
+        if (at) placeHeld(at, shift);
+        else editor.showNotice(HOLD_IT);
+        return;
+      }
       if (isOpeningTool(tool)) {
         if (face && middle !== undefined) editor.addOpening(face, middle, tool);
         else editor.showNotice(NO_OPENING[tool]);
@@ -718,7 +804,7 @@ export function createEditor(session: Session, preferences: StoreApi<Preferences
         ...Object.values(drawn.elements).flatMap((element) => outlineOf(drawn, { kind: 'element', id: element.id })),
       ];
       const image = current.underlay;
-      const meta = image && project().assets[image.assetId];
+      const meta = image && imageIn(project(), image.assetId);
       if (image?.visible && meta) {
         for (const [x, y] of [[0, 0], [1, 0], [1, 1], [0, 1]] as const) points.push(pixelToPlan(image, { x: x * meta.pixelWidth, y: y * meta.pixelHeight }));
       }
@@ -809,10 +895,14 @@ export function createEditor(session: Session, preferences: StoreApi<Preferences
             if (item.kind === 'element') return state.tool === 'paint' ? floor().elements[item.id]?.kind !== 'ceiling' : floor().elements[item.id]?.kind === 'platform';
             return state.tool === 'paint' && item.kind === 'opening';
           });
-          if (!target) editor.showNotice(state.tool === 'tiles' ? 'Click a room to tile its floor, or a wall to tile that side of it.' : 'Click a room, a wall, an opening or an element to choose its finish.');
+          if (!target) editor.showNotice(state.tool === 'tiles' ? 'Click a room to tile its floor, or a wall to tile that side of it.' : 'Click a room, a wall, an opening, an item or an element to choose its finish.');
           else editor.pick(target, { shift: false, ...(target.kind === 'wall' ? { face: { wallId: target.id, side: sideAt(target.id, point) } } : {}) });
           return;
         }
+        case 'item':
+          if (state.held) placeHeld(point, keys.shift);
+          else editor.showNotice(HOLD_IT);
+          return;
         case 'measure': {
           const { draft } = state;
           const measuring = draft?.kind === 'measure' && !draft.done ? draft : null;
@@ -868,6 +958,8 @@ export function createEditor(session: Session, preferences: StoreApi<Preferences
       } else if (state.tool === 'column' || state.tool === 'stair') {
         const snapped = snapInside(point);
         set({ snapped, draft: { kind: 'element', element: elementAt(state.tool, snapped.point) } });
+      } else if (state.tool === 'item') {
+        showHeld(point);
       } else if (isOpeningTool(state.tool)) {
         const found = openingUnder(point, state.tool);
         const offset = found?.offset ?? null;
@@ -886,6 +978,10 @@ export function createEditor(session: Session, preferences: StoreApi<Preferences
 
     pointerUp: (screen, keys = NONE) => {
       held = keys;
+      if (get().dropping) {
+        placeHeld(toPlan(get().view, screen), false);
+        return;
+      }
       if (drag) {
         const gesture = drag;
         const { box, overBin: binned } = get();
@@ -972,7 +1068,7 @@ export function createEditor(session: Session, preferences: StoreApi<Preferences
     cancel: () => {
       drag = null;
       pressed = null;
-      set({ draft: null, preview: null, dragging: false, elsewhere: false, snapped: null, typed: ['', ''], notice: null, box: null, overBin: false, menu: null, dimension: null });
+      set({ draft: null, preview: null, dragging: false, dropping: false, elsewhere: false, snapped: null, typed: ['', ''], notice: null, box: null, overBin: false, menu: null, dimension: null });
     },
     escape: () => {
       const { draft, tool, menu, dimension, message, notice: shown } = get();
@@ -985,7 +1081,11 @@ export function createEditor(session: Session, preferences: StoreApi<Preferences
     },
     act,
     key: (press) => {
-      const { tool, dragging } = get();
+      const { tool, dragging, held: thing } = get();
+      if (tool === 'item' && thing && press.shift && !press.mod && !press.alt && /^[<>,.]$/.test(press.key)) {
+        editor.turnHeld(press.key === '<' || press.key === ',' ? 1 : -1);
+        return true;
+      }
       const action = dragging ? undefined : actionForKey(press, context());
       // Drawing tools have no selection, so only actions that do not need one apply to them.
       if (!action || (tool !== 'select' && get().draft)) return false;
@@ -1005,6 +1105,11 @@ export function createEditor(session: Session, preferences: StoreApi<Preferences
           type: 'opening.update', floorId: floor().id, openingId: opening.id,
           ...(x === 0 ? { sill: Math.max(0, opening.sill + y * step) } : { offset: Math.max(0, opening.offset + x * step * (face.side === 'left' ? -1 : 1)) }),
         }));
+        return;
+      }
+      const element = selected.length === 1 && only?.kind === 'element' ? floor().elements[only.id] : undefined;
+      if (mode === 'wall' && element?.kind === 'item' && (element.place.on === 'wall' || element.place.on === 'opening')) {
+        carry(single({ type: 'element.set', floorId: floor().id, element: slideItem(floor(), element, x * step * (face?.side === 'left' ? -1 : 1), y * step, null) }));
         return;
       }
       carry(planMove(floor(), selected, { x: x * step, y: y * step }));
@@ -1045,6 +1150,11 @@ export function createEditor(session: Session, preferences: StoreApi<Preferences
     },
     closeDimension: () => { set({ dimension: null }); },
   };
+
+  function showHeld(point: Point) {
+    const found = heldAt(point);
+    set({ snapped: null, draft: 'element' in found ? { kind: 'element', element: found.element } : null });
+  }
 
   /** A press and release in one place: chooses, adds, removes, or goes to the next item down. */
   function clickAt(screen: Point, gesture: Gesture, keys: Held) {
@@ -1112,11 +1222,14 @@ function isOnWall(floor: Floor, point: Point): boolean {
 /** One line describing the plan, for the status bar and screen readers. */
 export function describePlan(floor: Floor): string {
   const count = (n: number, one: string) => `${n} ${one}${n === 1 ? '' : 's'}`;
+  const items = Object.values(floor.elements).filter((element) => element.kind === 'item').length;
+  const elements = Object.keys(floor.elements).length - items;
   return [
     count(Object.keys(floor.walls).length, 'wall'),
     count(Object.keys(floor.openings).length, 'opening'),
     count(activeRooms(floor).size, 'room'),
-    ...(Object.keys(floor.elements).length > 0 ? [count(Object.keys(floor.elements).length, 'element')] : []),
+    ...(elements > 0 ? [count(elements, 'element')] : []),
+    ...(items > 0 ? [count(items, 'item')] : []),
   ].join(', ');
 }
 

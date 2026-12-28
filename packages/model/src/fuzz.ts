@@ -2,7 +2,7 @@ import * as fc from 'fast-check';
 import { expect } from 'vitest';
 import {
   BUILDS, CUTOUT, DOOR, copyFragment, createProject, fresh, findViolations, readProject, redo, run, startHistory, undo,
-  type Command, type ElementId, type Finish, type FloorId, type Project, type WallId,
+  type Command, type ElementId, type Finish, type Floor, type FloorId, type Place, type Project, type WallId,
 } from './index.ts';
 
 const FLOOR: FloorId = 'floor_1';
@@ -109,6 +109,22 @@ const step: fc.Arbitrary<Step> = fc.oneof(
     if (!first) return null;
     if (picks.length === 3) return { type: 'element.delete', floorId: FLOOR, elementId: first };
     return { type: 'elements.transform', floorId: FLOOR, ids: chosen, by: { x: to.x - 4000, y: to.y - 4000 }, angle: (degrees * Math.PI) / 180, about: { x: 4000, y: 4000 } };
+  }) },
+  // Phase 9: items on the floor, ceilings, walls, in cut-outs and on each other
+  { weight: 5, arbitrary: fc.tuple(pick, point, fc.constantFrom('floor' as const, 'ceiling' as const, 'wall' as const, 'opening' as const, 'item' as const, 'beam' as const), fc.integer({ min: 0, max: 3000 })).map(([n, at, on, along]): Step => (project) => {
+    const floor = floorOf(project);
+    const wallId = choose(floor?.walls, n);
+    const openingId = choose(floor?.openings, n);
+    const hostId = choose(floor?.elements, n);
+    const beamId = choose(Object.fromEntries(Object.entries(floor?.elements ?? {}).filter(([, element]) => element.kind === 'beam')) as Floor['elements'], n);
+    const place: Place | null = on === 'floor' ? { on, at, rotation: along % 360, height: 0 }
+      : on === 'ceiling' ? { on, at, rotation: 0, drop: 0 }
+      : on === 'wall' ? wallId ? { on, wallId, side: n % 2 ? 'left' : 'right', along, height: 900, gap: 0 } : null
+      : on === 'opening' ? openingId ? { on, openingId, side: n % 2 ? 'left' : 'right', along: along % 600, height: 0 } : null
+      : on === 'beam' ? beamId ? { on, beamId, side: n % 3 === 0 ? 'under' : n % 2 ? 'left' : 'right', along, height: 50 } : null
+      : hostId ? { on, hostId, x: 100, y: 0, height: 0, rotation: 45 } : null;
+    const spec = { form: 'table' as const, shape: 'round' as const, thickness: 30, legs: 'pedestal' as const };
+    return place && { type: 'element.add', floorId: FLOOR, element: { kind: 'item', place, size: { width: 600, depth: 400, height: 500 }, spec, rests: false, finishes: {} } };
   }) },
   { weight: 1, arbitrary: fc.tuple(pick, fc.integer({ min: -2, max: 4 }), fc.boolean()).map(([n, level, remove]): Step => (project) => {
     const others = project.floorOrder.filter((id) => id !== FLOOR);

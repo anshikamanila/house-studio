@@ -1,12 +1,15 @@
 import { openingRing, openingsOn } from '@house/finishes';
 import { along, columnRing, deriveFloor, distance, insideRings, nearestOnSegment, openAt, sliceAlong, subtract, unit, type Point, type Span } from '@house/geometry';
-import { areaRings, beamTop, columnTop, elementsOf, floorAbove, stairOf, stepsOf, type Floor, type FloorId, type Opening, type Project } from '@house/model';
+import { modelOf, solidRings } from '@house/furniture';
+import { areaRings, beamTop, columnTop, elementsOf, floorAbove, itemBase, itemFrame, outOf, stairOf, stepsOf, type Floor, type FloorId, type Opening, type Project } from '@house/model';
 
 export const BODY = 220;
 export const EYE_HEIGHT = 1600;
 /** The highest step that a person takes, up or down. */
 export const MAX_STEP = 260;
 const HEAD = 1700;
+/** Lower furniture is walked over, such as a rug or a floor mattress. */
+const STEP_OVER = 150;
 
 /** Where a person can pass through a wall. */
 function wayThrough(opening: Opening): Span | null {
@@ -15,13 +18,13 @@ function wayThrough(opening: Opening): Span | null {
   return openAt(openingRing(opening), [MAX_STEP, 700, 1200, HEAD]);
 }
 
-const known = new WeakMap<Floor, Point[][]>();
+const known = new WeakMap<Floor, { models: Project['models']; rings: Point[][] }>();
 
-/** What stops a person: walls outside their doorways, and columns. */
-export function obstacles(floor: Floor): Point[][] {
-  let result = known.get(floor);
-  if (result) return result;
-  result = [];
+/** What stops a person: walls outside their doorways, columns, and furniture that is too high to step on. */
+export function obstacles(floor: Floor, models: Project['models'] = {}): Point[][] {
+  const before = known.get(floor);
+  if (before?.models === models) return before.rings;
+  const result: Point[][] = [];
   for (const wall of deriveFloor(floor).walls.values()) {
     const ways = openingsOn(floor, wall.id).flatMap((opening) => wayThrough(opening) ?? []).sort((a, b) => a.from - b.from);
     let from = -1e9;
@@ -36,7 +39,15 @@ export function obstacles(floor: Floor): Point[][] {
     const top = beamTop(floor, beam);
     if (top - beam.depth < HEAD && top > MAX_STEP) result.push(rectangle(beam.from, beam.to, beam.width));
   }
-  known.set(floor, result);
+  for (const item of elementsOf(floor, 'item')) {
+    const base = itemBase(floor, item);
+    const frame = itemFrame(floor, item);
+    const level = item.place.on === 'floor' ? base - item.place.height : 0;
+    // Curtains give way, and what stands on something else is within its edges.
+    if (!frame || item.place.on === 'item' || base - level >= HEAD || base + item.size.height - level <= STEP_OVER || (item.spec.form === 'unit' && item.spec.kind === 'curtain')) continue;
+    for (const ring of solidRings(item, modelOf({ models }, item.spec))) result.push(ring.map((p) => outOf(frame, p)));
+  }
+  known.set(floor, { models, rings: result });
   return result;
 }
 function rectangle(from: Point, to: Point, width: number): Point[] {
@@ -85,7 +96,7 @@ export function walk(project: Project, from: Pick<Standing, 'floorId' | 'at'>, t
     // Beside something too high to step on, a person still moves along it.
     let next: Standing | null = null;
     for (const by of [step, { x: step.x, y: 0 }, { x: 0, y: step.y }]) {
-      const at = settle(obstacles(floor), { x: now.at.x + by.x, y: now.at.y + by.y }, body);
+      const at = settle(obstacles(floor, project.models), { x: now.at.x + by.x, y: now.at.y + by.y }, body);
       const level = at && levelAt(project, now.floorId, at);
       if (!at || level === null || Math.abs(level - now.level) > MAX_STEP) continue;
       next = { floorId: now.floorId, at, level };

@@ -14,6 +14,7 @@ import { ConstructionSection, CutoutSection, DoorSection, WindowSection, hasHing
 import { ElementPanel } from './ElementPanel.tsx';
 import { FinishPanel, canFinish } from './FinishPanel.tsx';
 import { ImagePanel } from './ImagePanel.tsx';
+import { Issues, WalkwaySection } from './ItemPanel.tsx';
 import { PositionSection } from './PositionSection.tsx';
 import { SeveralPanel } from './SeveralPanel.tsx';
 
@@ -22,6 +23,7 @@ export function Inspector({ imageMissing, onImport, ...props }: PanelProps & { i
   const stored = useStore(editor.store, (state) => state.selected);
   const tab = useStore(editor.store, (state) => state.tab);
   const detail = useStore(editor.store, (state) => state.detail);
+  const library = useStore(editor.store, (state) => state.library);
   const panel = useRef<HTMLElement>(null);
   const shownDetail = useRef(detail);
   const selected = stored.filter((item) => exists(floor, item));
@@ -37,7 +39,7 @@ export function Inspector({ imageMissing, onImport, ...props }: PanelProps & { i
     field?.select();
   }, [detail]);
   return (
-    <aside ref={panel} aria-label="Properties" className="w-[264px] shrink-0 lg:w-[320px] overflow-y-auto border-l border-rule bg-sheet p-4 lg:p-5">
+    <aside ref={panel} aria-label="Properties" className={`${library ? 'max-[1000px]:hidden' : ''} w-[264px] shrink-0 lg:w-[320px] overflow-y-auto border-l border-rule bg-sheet p-4 lg:p-5`}>
       <UnitSwitch editor={editor} unit={props.project.settings.displayUnit} />
       {only && (
         <div className="mb-4 flex items-center justify-between">
@@ -57,7 +59,10 @@ export function Inspector({ imageMissing, onImport, ...props }: PanelProps & { i
 }
 
 function titleOf(floor: Floor, item: Selection): string {
-  if (item.kind === 'element') return ELEMENT_NAMES[floor.elements[item.id]?.kind ?? 'platform'];
+  if (item.kind === 'element') {
+    const element = floor.elements[item.id];
+    return element?.kind === 'item' ? element.name : ELEMENT_NAMES[element?.kind ?? 'platform'];
+  }
   return item.kind === 'opening' && floor.openings[item.id]?.kind === 'cutout' ? 'Cut-out' : TITLES[item.kind];
 }
 const TITLES: Record<Exclude<Selection['kind'], 'element'>, string> = { wall: 'Wall', vertex: 'Corner', opening: 'Opening', room: 'Room', image: 'Plan image' };
@@ -305,6 +310,7 @@ function PlanPanel({ editor, project, floor, imageMissing, onImport }: PanelProp
   const walls = Object.keys(floor.walls) as WallId[];
   return (
     <>
+      <Issues editor={editor} project={project} floor={floor} />
       <Section title="Rooms">
         <NewRoomButton editor={editor} project={project} floor={floor} />
         {rooms.length > 0 && (
@@ -329,11 +335,13 @@ function PlanPanel({ editor, project, floor, imageMissing, onImport }: PanelProp
         <LengthField label="Wall height" value={settings.defaultWallHeight} unit={unit} onCommit={(wallHeight) => run({ type: 'project.setDefaults', wallHeight })} />
         <LengthField label="Grid spacing" value={settings.gridSpacing} unit={unit} onCommit={(gridSpacing) => run({ type: 'project.setDefaults', gridSpacing })} />
       </Section>
+      <WalkwaySection editor={editor} project={project} />
       <Section title="Project">
         <CommitField label="Project name" value={project.name} onCommit={(name) => run({ type: 'project.rename', name })} />
         <p className="text-sm text-ink-soft">Created {date.format(new Date(project.createdAt))}</p>
       </Section>
-      <ElementList title="Platforms, ceilings, columns, beams and stairs" editor={editor} elements={Object.values(floor.elements)} />
+      <ElementList title="Platforms, ceilings, columns, beams and stairs" editor={editor} elements={Object.values(floor.elements).filter((element) => element.kind !== 'item')} />
+      <ElementList title="Furniture and services" editor={editor} elements={Object.values(floor.elements).filter((element) => element.kind === 'item')} />
       {walls.length > 0 && (
         <Section title="All walls">
           <ul className="-mx-3">{walls.map((id) => <WallButton key={id} editor={editor} floor={floor} id={id} unit={unit} />)}</ul>

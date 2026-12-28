@@ -160,7 +160,7 @@ test('AT-607: raise part of a floor and add equal steps', async ({ page }) => {
 test('AT-610: a false ceiling lowers the clear height, and shows in 3D when asked for', async ({ page }) => {
   await createProject(page, 'Ceiling');
   await drawR1(page);
-  await tool(page, 'Ceiling');
+  await tool(page, 'False ceiling');
   await clickAt(page, [2500, 1000]);
   await title(page, 'False ceiling');
   await expect(panel(page).getByLabel(/^Clear height below/)).toHaveValue('2500'); // 2700 less a drop of 200

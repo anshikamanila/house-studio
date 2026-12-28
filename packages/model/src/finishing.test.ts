@@ -2,7 +2,7 @@ import { deriveFloor } from '@house/geometry';
 import { beforeEach, describe, expect, it } from 'vitest';
 import {
   BARE_FACE, activeRooms, copyFragment, createProject, findViolations, readProject, run, startHistory, undo,
-  type Command, type Finish, type FloorId, type History, type Material, type RoomId, type WallId,
+  type Command, type Finish, type FloorId, type History, type Material, type RoomId, type WallId, SCHEMA_VERSION,
 } from './index.ts';
 
 const FLOOR: FloorId = 'floor_1';
@@ -119,7 +119,7 @@ it('upgrades a version 2 project: ceilings are as high as the walls were', () =>
   const result = readProject(old);
   if (result.status !== 'ok') throw new Error(JSON.stringify(result));
   const upgraded = result.project.floors[FLOOR];
-  expect(result.project).toMatchObject({ schemaVersion: 4, materials: {} });
+  expect(result.project).toMatchObject({ schemaVersion: SCHEMA_VERSION, materials: {} });
   expect(upgraded?.ceilingHeight).toBe(2600);
   expect(Object.values(upgraded?.walls ?? {}).every((wall) => JSON.stringify([wall.left, wall.right]) === JSON.stringify([BARE_FACE, BARE_FACE]))).toBe(true);
   expect(Object.values(upgraded?.rooms ?? {})[0]).toMatchObject({ floorFinish: null, ceilingFinish: null, ceilingHeight: null });

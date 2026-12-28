@@ -9,7 +9,7 @@ import { drawingScale } from '../plan2d/view.ts';
 import { SNAP_DISTANCE, preferences } from '../state/preferences.ts';
 import { Button, Check } from '../ui/controls.tsx';
 
-const NAMES: Record<Category, string> = { walls: 'Walls', doors: 'Doors', windows: 'Windows', cutouts: 'Cut-outs', elements: 'Platforms, columns, beams and stairs', ceilings: 'False ceilings', rooms: 'Rooms', image: 'Plan image' };
+const NAMES: Record<Category, string> = { walls: 'Walls', doors: 'Doors', windows: 'Windows', cutouts: 'Cut-outs', elements: 'Platforms, columns, beams and stairs', ceilings: 'False ceilings', furniture: 'Furniture', services: 'Air conditioning, lighting and services', rooms: 'Rooms', image: 'Plan image' };
 const SNAPS: [SnapKind, string][] = [['vertex', 'Corners'], ['wall', 'Walls'], ['alignment', 'Alignment'], ['angle', '15° angles'], ['grid', 'Grid']];
 
 export function ViewBar({ editor, floor, hasBelow, unit }: { editor: Editor; floor: Floor; hasBelow: boolean; unit: DisplayUnit }) {
@@ -17,8 +17,9 @@ export function ViewBar({ editor, floor, hasBelow, unit }: { editor: Editor; flo
   const pointer = useStore(editor.store, (state) => state.pointer);
   const mode = useStore(editor.store, (state) => state.mode);
   const onPlan = mode === 'plan' || mode === 'split';
-  const { finishes, grid, dimensions, below, snap, snapDistance, show, select } = useStore(preferences);
+  const { finishes, grid, dimensions, below, warnings, snap, snapDistance, show, select } = useStore(preferences);
   const itemMenu = useId();
+  const hasItems = Object.values(floor.elements).some((element) => element.kind === 'item');
   const limited = [...Object.values(show), ...Object.values(select)].includes(false);
   const snapMenu = useId();
   return (
@@ -33,6 +34,7 @@ export function ViewBar({ editor, floor, hasBelow, unit }: { editor: Editor; flo
           <Check label="Grid" checked={grid} onChange={(value) => { preferences.setState({ grid: value }); }} />
           <Check label="Dimensions" checked={dimensions} onChange={(value) => { preferences.setState({ dimensions: value }); }} />
           <Check label="Finishes" checked={finishes} onChange={(value) => { preferences.setState({ finishes: value }); }} />
+          {hasItems && <Check label="Warnings" checked={warnings} onChange={(value) => { preferences.setState({ warnings: value }); }} />}
           {hasBelow && <Check label="Floor below" checked={below} onChange={(value) => { preferences.setState({ below: value }); }} />}
         </>
       )}

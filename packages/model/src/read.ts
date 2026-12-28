@@ -45,6 +45,13 @@ const migrations: Migrations = {
     }
     return document;
   },
+  /** Version 5 added furniture and other items, and imported models. */
+  4: (document) => {
+    (document.settings as Document).walkway = 600;
+    return { ...document, models: {} };
+  },
+  /** Version 6 added items on beams and more kinds of decoration. What was stored before stays as it is. */
+  5: (document) => document,
 };
 
 export type ReadResult =

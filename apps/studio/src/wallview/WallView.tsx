@@ -1,8 +1,9 @@
 import { faceBase, faceHeight, openingRing, openingsOn, roomOnSide, surfacesOf } from '@house/finishes';
-import { besideRun, deriveFloor, fromFace, inset, onFace, placeOnWall, wallRun, type Face, type Point, type WallRun } from '@house/geometry';
-import { includes, planSlide, wallNumber, type Plan } from '@house/interaction';
+import { buildItem, flatView, modelOf, partsOf } from '@house/furniture';
+import { besideRun, deriveFloor, dot, fromFace, inset, onFace, placeOnWall, subtract, wallRun, type Face, type Point, type WallRun } from '@house/geometry';
+import { includes, planDrag, planSlide, slideItem, wallNumber, type Plan } from '@house/interaction';
 import { membersOf, shelvesOf } from '@house/scene3d';
-import { ceilingOf, formatLength, lengthText, nameOf, parseLength, stairHoles, type FaceRef, type Floor, type Opening, type OpeningId, type Project, type SingleCommand, type WallId } from '@house/model';
+import { ceilingOf, elementsOf, formatLength, hostOf, itemBase, itemFrame, lengthText, nameOf, parseLength, stairHoles, type ElementId, type FaceRef, type Floor, type Item, type Opening, type OpeningId, type Project, type SingleCommand, type WallId } from '@house/model';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useStore } from 'zustand';
 import { useTheme } from '../app/theme.ts';
@@ -28,6 +29,8 @@ interface Measure {
   change: ((value: number) => SingleCommand) | null;
 }
 interface Placed { opening: Opening; face: Face; u: number }
+/** An item seen from the front, with its left edge and bottom. */
+interface Stood { item: Item; u: number; z: number; /** From the wall to its front. */ out: number; side: Face['side'] }
 
 const MARGIN = 96;
 
@@ -39,7 +42,7 @@ export function WallView({ editor, project, base, floor, face: active }: { edito
   const [moved, setMoved] = useState<{ key: string; view: View } | null>(null);
   const [pointer, setPointer] = useState<Point | null>(null);
   const [typing, setTyping] = useState<string | null>(null);
-  const press = useRef<{ screen: Point; at: Point; opening: Opening | null; moved: boolean; view: View; plan: Plan | null } | null>(null);
+  const press = useRef<{ screen: Point; at: Point; opening: Opening | null; item: Item | null; moved: boolean; view: View; plan: Plan | null } | null>(null);
   const selected = useStore(editor.store, (state) => state.selected);
   const tool = useStore(editor.store, (state) => state.tool);
   const options = useStore(editor.store, (state) => state.options);
@@ -58,9 +61,11 @@ export function WallView({ editor, project, base, floor, face: active }: { edito
   const setView = (next: View) => { setMoved({ key, view: next }); };
 
   const placed = useMemo(() => (run ? openingsIn(floor, run) : []), [floor, run]);
+  const stood = useMemo(() => (run ? itemsIn(floor, run) : []), [floor, run]);
   const only = selected.length === 1 ? selected[0] : undefined;
+  const chosenItem = only?.kind === 'element' ? stood.find(({ item }) => item.id === only.id) : undefined;
   const chosen = only?.kind === 'opening' ? placed.find(({ opening }) => opening.id === only.id) : undefined;
-  const measures = useMemo(() => (run ? measure(floor, run, placed, chosen, active, height) : []), [floor, run, placed, chosen, active, height]);
+  const measures = useMemo(() => (run ? [...measure(floor, run, placed, chosen, active, height), ...(chosenItem ? measureItem(floor, run, chosenItem) : [])] : []), [floor, run, placed, chosen, chosenItem, active, height]);
 
   const nudgeView = useRef<(event: WheelEvent) => void>(() => undefined);
   useLayoutEffect(() => {
@@ -95,9 +100,9 @@ export function WallView({ editor, project, base, floor, face: active }: { edito
     element.width = size.width * ratio;
     element.height = size.height * ratio;
     ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
-    draw(ctx, { project, floor, run, placed, measures, view, size, colours, ghost, isChosen: (item) => includes(selected, item), active: tab === 'finish' ? active : null });
+    draw(ctx, { project, floor, run, placed, stood, measures, view, size, colours, ghost, isChosen: (item) => includes(selected, item), active: tab === 'finish' ? active : null });
     // `photos` and the font have no other use here than to draw again.
-  }, [project, floor, run, placed, measures, view, size, colours, ghost, selected, active, tab, photos]);
+  }, [project, floor, run, placed, stood, measures, view, size, colours, ghost, selected, active, tab, photos]);
 
   if (!run) return <p className="p-8">This side of the wall is covered by the walls that meet it. Choose another wall.</p>;
 
@@ -109,6 +114,12 @@ export function WallView({ editor, project, base, floor, face: active }: { edito
     else if (fallback) editor.openWall({ wallId: fallback, side: active.side });
   };
   const roomId = roomOnSide(floor, run.faces[0]?.face.wall ?? never(), active.side);
+  const openingAt = (at: Point) => placed.find(({ u, opening }) => at.x >= u && at.x <= u + opening.width && at.y >= opening.sill && at.y <= opening.sill + opening.height);
+  // The nearest one to the viewer is drawn last.
+  const itemAt = (at: Point) => stood.findLast(({ item, u, z }) => at.x >= u && at.x <= u + item.size.width && at.y >= z && at.y <= z + item.size.height);
+  /** A point of the room just in front of the wall. */
+  const before = (x: number): Point => ({ x: run.origin.x + run.direction.x * x + run.direction.y * 10, y: run.origin.y + run.direction.y * x - run.direction.x * 10 });
+  const onRun = (at: Point) => at.x >= 0 && at.x <= run.length && at.y >= 0 && at.y <= height;
   const screenOf = (event: React.PointerEvent) => {
     const { left, top } = event.currentTarget.getBoundingClientRect();
     return { x: event.clientX - left, y: event.clientY - top };
@@ -126,7 +137,7 @@ export function WallView({ editor, project, base, floor, face: active }: { edito
       </ViewOptions>
       <div
         ref={box} data-testid="wall-view" className="relative min-h-0 flex-1 touch-none overflow-hidden bg-paper select-none"
-        style={{ cursor: isOpeningTool(tool) ? 'crosshair' : 'default' }}
+        style={{ cursor: isOpeningTool(tool) ? 'crosshair' : tool === 'item' ? 'copy' : 'default' }}
         onPointerDown={(event) => {
           if (event.button > 1 || (event.target instanceof Element && event.target.closest('button, form'))) return;
           if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
@@ -134,26 +145,41 @@ export function WallView({ editor, project, base, floor, face: active }: { edito
           event.currentTarget.setPointerCapture(event.pointerId);
           const screen = screenOf(event);
           const at = toPlan(view, screen);
-          const hit = placed.find(({ u, opening }) => at.x >= u && at.x <= u + opening.width && at.y >= opening.sill && at.y <= opening.sill + opening.height);
-          press.current = { screen, at, opening: event.button === 0 && tool === 'select' ? hit?.opening ?? null : null, moved: false, view, plan: null };
+          const item = event.button === 0 && tool === 'select' ? itemAt(at)?.item ?? null : null;
+          press.current = { screen, at, item, opening: event.button === 0 && tool === 'select' && !item ? openingAt(at)?.opening ?? null : null, moved: false, view, plan: null };
           if (event.button === 1) press.current.moved = true;
+          else if (item && !event.shiftKey && !includes(selected, { kind: 'element', id: item.id })) editor.pick({ kind: 'element', id: item.id }, { shift: false });
           else if (press.current.opening && !event.shiftKey && !includes(selected, { kind: 'opening', id: press.current.opening.id })) editor.pick({ kind: 'opening', id: press.current.opening.id }, { shift: false });
         }}
         onPointerMove={(event) => {
           const screen = screenOf(event);
           setPointer(screen);
           const { current } = press;
-          if (!current) return;
+          if (!current) {
+            const at = toPlan(view, screen);
+            if (tool === 'item') editor.tryHeld(onRun(at) ? before(at.x) : null);
+            return;
+          }
           const [dx, dy] = [screen.x - current.screen.x, screen.y - current.screen.y];
           if (!current.moved && Math.hypot(dx, dy) < 4) return;
           current.moved = true;
-          if (!current.opening) {
+          if (!current.opening && !current.item) {
             setView(pan(current.view, dx, dy));
             return;
           }
           const grid = snapGrid && !event.metaKey && !event.ctrlKey ? base.settings.gridSpacing : null;
           const stored = base.floors[floor.id];
           if (!stored) return;
+          if (current.item) {
+            const [stands, seen] = [stored.elements[current.item.id], stood.find(({ item }) => item.id === current.item?.id)];
+            if (stands?.kind !== 'item') return;
+            current.plan = stands.place.on === 'wall' || stands.place.on === 'opening'
+              ? { ok: true, commands: [{ type: 'element.set', floorId: floor.id, element: slideItem(stored, stands, (dx / view.scale) * (seen?.side === 'left' ? -1 : 1), -dy / view.scale, grid) }] }
+              : planDrag(stored, [{ kind: 'element', id: stands.id }], { x: (run.direction.x * dx) / view.scale, y: (run.direction.y * dx) / view.scale }, grid);
+            editor.tryPlan(current.plan);
+            return;
+          }
+          if (!current.opening) return;
           const onSide = placed.find(({ opening }) => opening.id === current.opening?.id)?.face.side;
           current.plan = planSlide(stored, current.opening.id, (dx / view.scale) * (onSide === 'left' ? -1 : 1), -dy / view.scale, grid);
           editor.tryPlan(current.plan);
@@ -161,16 +187,28 @@ export function WallView({ editor, project, base, floor, face: active }: { edito
         onPointerUp={(event) => {
           const { current } = press;
           press.current = null;
-          if (!current) return;
+          if (!current) {
+            const at = toPlan(view, screenOf(event));
+            if (editor.store.getState().dropping) editor.pick(null, { shift: false, ...(onRun(at) ? { at: before(at.x) } : {}) });
+            return;
+          }
           if (current.moved) {
-            if (current.opening) {
+            if (current.opening ?? current.item) {
               editor.tryPlan(null);
               if (current.plan) editor.carry(current.plan);
             }
             return;
           }
           const part = run.faces.find(({ from, face }) => current.at.x >= from && current.at.x <= from + face.length && current.at.y >= 0 && current.at.y <= height);
-          const hit = placed.find(({ u, opening }) => current.at.x >= u && current.at.x <= u + opening.width && current.at.y >= opening.sill && current.at.y <= opening.sill + opening.height);
+          const [item, hit] = [itemAt(current.at), openingAt(current.at)];
+          if (tool === 'item') {
+            if (part) editor.pick(null, { shift: event.shiftKey, at: before(current.at.x) });
+            return;
+          }
+          if (item && !isOpeningTool(tool)) {
+            editor.pick({ kind: 'element', id: item.item.id }, { shift: event.shiftKey });
+            return;
+          }
           if (!part) {
             editor.pick(null, { shift: event.shiftKey });
             return;
@@ -179,12 +217,15 @@ export function WallView({ editor, project, base, floor, face: active }: { edito
           editor.pick(hit ? { kind: 'opening', id: hit.opening.id } : { kind: 'wall', id: face.wallId }, { shift: event.shiftKey, face, middle: fromFace(part.face, current.at.x - part.from, 0) });
         }}
         onPointerCancel={() => {
-          if (press.current?.opening) editor.tryPlan(null);
+          if (press.current?.opening ?? press.current?.item) editor.tryPlan(null);
           press.current = null;
         }}
-        onPointerLeave={() => { setPointer(null); }}
+        onPointerLeave={() => {
+          setPointer(null);
+          editor.tryHeld(null);
+        }}
       >
-        <canvas ref={canvas} role="img" aria-label={`Wall ${wallNumber(floor, active.wallId)}: ${placed.length} openings`} className="absolute inset-0 h-full w-full" />
+        <canvas ref={canvas} role="img" aria-label={`Wall ${wallNumber(floor, active.wallId)}: ${placed.length} openings, ${stood.length} items`} className="absolute inset-0 h-full w-full" />
         {measures.map((each) => (
           <MeasureLabel
             key={each.key} measure={each} view={view} text={lengthText(lengthOf(each), unit)} raw={formatLength(lengthOf(each), unit)} example={EXAMPLE[unit]}
@@ -207,6 +248,56 @@ const upright = ({ from, to }: Measure) => Math.abs(to.x - from.x) < Math.abs(to
 
 function openingsIn(floor: Floor, run: WallRun): Placed[] {
   return run.faces.flatMap(({ face, from }) => openingsOn(floor, face.wall.id).filter((opening) => opening.kind !== 'cutout' || !opening.spec.niche || opening.spec.niche.side === face.side).map((opening) => ({ opening, face, u: from + onFace(face, opening.offset, opening.width) }))).sort((a, b) => a.u - b.u);
+}
+
+/** Items that hang on this side, stand in its niches, have their backs to it, or stand on one of those. */
+function itemsIn(floor: Floor, run: WallRun): Stood[] {
+  const found = new Map<string, Stood>();
+  const openings = new Set<string>(openingsIn(floor, run).map(({ opening }) => opening.id));
+  const back = { x: -run.direction.y, y: run.direction.x };
+  const visit = (item: Item, depth = 0): boolean => {
+    if (found.has(item.id)) return true;
+    const frame = itemFrame(floor, item);
+    if (!frame || depth > 20) return false;
+    const from = subtract(frame.at, run.origin);
+    const [middle, away] = [dot(from, run.direction), -dot(from, back)];
+    const straight = Math.cos(frame.angle) * run.direction.x + Math.sin(frame.angle) * run.direction.y > 0.999;
+    if (!straight || middle < 0 || middle > run.length) return false;
+    const { place, size } = item;
+    const host = hostOf(floor, item);
+    const here = place.on === 'wall' ? run.faces.some(({ face }) => face.wall.id === place.wallId && face.side === place.side)
+      : place.on === 'opening' ? openings.has(place.openingId)
+        : host ? visit(host, depth + 1) : Math.abs(away - size.depth / 2) < 60;
+    const side = run.faces.find(({ face, from: start }) => middle >= start && middle <= start + face.length)?.face.side ?? run.faces[0]?.face.side;
+    if (here && side) found.set(item.id, { item, u: middle - size.width / 2, z: itemBase(floor, item), out: away + size.depth / 2, side });
+    return here;
+  };
+  for (const item of elementsOf(floor, 'item')) visit(item);
+  return [...found.values()].sort((a, b) => a.out - b.out);
+}
+
+/** The place and size of an item on the wall, which can all be typed. */
+function measureItem(floor: Floor, run: WallRun, { item, u, z, side }: Stood): Measure[] {
+  const { size, place, name } = item;
+  /** The same item, further to the viewer's right and up. */
+  const moved = (by: number, up = 0): Item => {
+    const along = by * (side === 'left' ? -1 : 1);
+    if (place.on === 'wall') return { ...item, place: { ...place, along: place.along + along, height: place.height + up } };
+    if (place.on === 'opening') return { ...item, place: { ...place, along: place.along + along, height: place.height + up } };
+    if (place.on === 'floor') return { ...item, place: { ...place, at: { x: place.at.x + run.direction.x * by, y: place.at.y + run.direction.y * by }, height: place.height + up } };
+    return item;
+  };
+  const set = (element: Item): SingleCommand => ({ type: 'element.set', floorId: floor.id, element });
+  const free = place.on === 'wall' || place.on === 'opening' || place.on === 'floor';
+  const [middle, top] = [u + size.width / 2, z + size.height];
+  const all: Measure[] = [
+    { key: 'item before', label: `Space left of ${name}`, from: { x: 0, y: z }, to: { x: u, y: z }, shift: 0, change: free ? (value) => set(moved(value - u)) : null },
+    { key: 'item width', label: `Width of ${name}`, from: { x: u, y: top }, to: { x: u + size.width, y: top }, shift: -14, change: free ? (width) => set({ ...moved((width - size.width) / 2), size: { ...size, width } }) : null },
+    { key: 'item after', label: `Space right of ${name}`, from: { x: u + size.width, y: z }, to: { x: run.length, y: z }, shift: 0, change: free ? (value) => set(moved(run.length - value - u - size.width)) : null },
+    { key: 'item base', label: `${name} above the floor`, from: { x: middle, y: 0 }, to: { x: middle, y: z }, shift: 0, change: place.on === 'wall' || place.on === 'opening' ? (value) => set(moved(0, value - z)) : null },
+    { key: 'item height', label: `Height of ${name}`, from: { x: u + size.width, y: z }, to: { x: u + size.width, y: top }, shift: -26, change: free ? (height) => set({ ...item, size: { ...size, height } }) : null },
+  ];
+  return all.filter(({ from, to }) => Math.hypot(to.x - from.x, to.y - from.y) > 0.5);
 }
 
 function measure(floor: Floor, run: WallRun, placed: Placed[], chosen: Placed | undefined, active: FaceRef, height: number): Measure[] {
@@ -316,9 +407,9 @@ function MeasureLabel({ measure: item, view, text, raw, example, open, onOpen, o
   );
 }
 
-function draw(ctx: CanvasRenderingContext2D, { project, floor, run, placed, measures, view, size, colours, ghost, isChosen, active }: {
-  project: Project; floor: Floor; run: WallRun; placed: Placed[]; measures: Measure[]; view: View; size: Size; colours: Colours & { plaster: string };
-  ghost: { u: number; width: number; height: number; sill: number } | null; isChosen: (item: { kind: 'wall'; id: WallId } | { kind: 'opening'; id: OpeningId }) => boolean; active: FaceRef | null;
+function draw(ctx: CanvasRenderingContext2D, { project, floor, run, placed, stood, measures, view, size, colours, ghost, isChosen, active }: {
+  project: Project; floor: Floor; run: WallRun; placed: Placed[]; stood: Stood[]; measures: Measure[]; view: View; size: Size; colours: Colours & { plaster: string };
+  ghost: { u: number; width: number; height: number; sill: number } | null; isChosen: (item: { kind: 'wall'; id: WallId } | { kind: 'opening'; id: OpeningId } | { kind: 'element'; id: ElementId }) => boolean; active: FaceRef | null;
 }) {
   ctx.clearRect(0, 0, size.width, size.height);
   const rect = (x0: number, y0: number, x1: number, y1: number): [number, number, number, number] => {
@@ -387,6 +478,13 @@ function draw(ctx: CanvasRenderingContext2D, { project, floor, run, placed, meas
       ctx.strokeRect(...rect(u, opening.sill, u + opening.width, opening.sill + opening.height));
     }
   }
+  for (const { item, u, z } of stood) {
+    drawFront(ctx, view, project, item, u, z);
+    if (!isChosen({ kind: 'element', id: item.id })) continue;
+    ctx.strokeStyle = colours.accent;
+    ctx.lineWidth = 2.5;
+    ctx.strokeRect(...rect(u, z, u + item.size.width, z + item.size.height));
+  }
   if (ghost) {
     ctx.strokeStyle = colours.accent;
     ctx.lineWidth = 2;
@@ -411,6 +509,34 @@ function draw(ctx: CanvasRenderingContext2D, { project, floor, run, placed, meas
 }
 
 const LINE = '#5a6068';
+
+/** An item from the front, from the same parts as in 3D. An imported model has no parts, so it is drawn as its box. */
+function drawFront(ctx: CanvasRenderingContext2D, view: View, project: Project, item: Item, u: number, z: number) {
+  const { width, height } = item.size;
+  const looks = new Map(partsOf(project, item).map(({ key, standard }) => {
+    const id = item.finishes[key];
+    return [key, { colour: (id && project.materials[id]?.colour) ?? standard.colour, opacity: id ? 1 : standard.opacity }] as const;
+  }));
+  const pieces = modelOf(project, item.spec)
+    ? [{ part: [...looks.keys()][0] ?? '', ring: [{ x: -width / 2, y: 0 }, { x: width / 2, y: 0 }, { x: width / 2, y: height }, { x: -width / 2, y: height }] }]
+    : flatView(buildItem(item), 'front');
+  ctx.strokeStyle = LINE;
+  ctx.lineWidth = 0.75;
+  for (const { part, ring } of pieces) {
+    ctx.beginPath();
+    for (const p of ring) {
+      const at = toScreen(view, { x: u + width / 2 + p.x, y: z + p.y });
+      ctx.lineTo(at.x, at.y);
+    }
+    ctx.closePath();
+    const look = looks.get(part);
+    ctx.globalAlpha = Math.max(0.4, look?.opacity ?? 1);
+    ctx.fillStyle = look?.colour ?? '#f2f1ed';
+    ctx.fill();
+    ctx.globalAlpha = 1;
+    ctx.stroke();
+  }
+}
 
 /** A door, window or cut-out as it looks from this side when it is closed. */
 function drawOpening(ctx: CanvasRenderingContext2D, view: View, project: Project, floor: Floor, plaster: string, { opening, face, u }: Placed) {

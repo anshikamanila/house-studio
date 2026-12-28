@@ -1,12 +1,13 @@
 import { areasOf, faceBase, faceHeight, openingsOn, surfacesOf } from '@house/finishes';
 import { boundsOf, cutAway, deriveFloor, dot, joinedCells, leftOf, subtract, triangulate, wallRun, type DerivedWall, type Point } from '@house/geometry';
-import { includes, planDrag, planSlide, type Plan, type Selection } from '@house/interaction';
+import { modelOf, buildItem, partsOf, type PartInfo } from '@house/furniture';
+import { includes, planDrag, planSlide, slideItem, type Plan, type Selection } from '@house/interaction';
 import {
-  activeRooms, areaRings, beamTop, ceilingOf, columnTop, elementsOf, footprintOf, stairHoles, stairOf, undersideOf,
-  type Element, type FaceRef, type Floor, type FloorId, type GlassSpec, type Material, type OpeningId, type Project, type RoomId, type WallId,
+  activeRooms, areaRings, beamTop, ceilingOf, columnTop, elementsOf, footprintOf, hostOf, itemBase, itemFrame, itemRing, stairHoles, stairOf, undersideOf,
+  type Element, type FaceRef, type Floor, type FloorId, type GlassSpec, type Item, type Material, type OpeningId, type Project, type RoomId, type WallId,
 } from '@house/model';
 import {
-  EYE_HEIGHT, addPolygon, elementMesh, lift, liningMesh, newMesh, openingPieces, surfaceMesh, thresholds, walk, wallFrame, wallSolid, type Mesh as Triangles, type Part, type Standing,
+  EYE_HEIGHT, SHUT, addPolygon, elementMesh, itemMeshes, lift, liningMesh, newMesh, openingPieces, surfaceMesh, thresholds, walk, wallFrame, wallSolid, type Mesh as Triangles, type Part, type Standing,
 } from '@house/scene3d';
 import {
   BoxGeometry, Color, DirectionalLight, Group, HemisphereLight, Mesh, MeshStandardMaterial, NeutralToneMapping, PCFShadowMap, PMREMGenerator, PerspectiveCamera,
@@ -18,6 +19,7 @@ import { LineMaterial } from 'three/addons/lines/LineMaterial.js';
 import { LineSegments2 } from 'three/addons/lines/LineSegments2.js';
 import { LineSegmentsGeometry } from 'three/addons/lines/LineSegmentsGeometry.js';
 import { textureOf } from '../materials/textures.ts';
+import { useModelScenes } from '../models/scenes.ts';
 import { METRE, geometryOf, mapOf, toPlanPoint, toScene } from './geometry.ts';
 
 export type WallStyle = 'whole' | 'near' | 'cut';
@@ -32,14 +34,20 @@ export interface StageState {
   walls: WallStyle;
   allFloors: boolean;
   openDoors: boolean;
+  /** Opens the doors, drawers and lids of furniture. */
+  openItems: boolean;
+  /** Something from the library is about to be placed. */
+  placing: boolean;
   /** Shows false ceilings from outside as well. */
   ceilings: boolean;
   snap: boolean;
 }
-export interface Picked { item: Selection | null; floorId: FloorId; shift: boolean; face?: FaceRef; middle?: number }
+export interface Picked { item: Selection | null; floorId: FloorId; shift: boolean; face?: FaceRef; middle?: number; /** Where it was hit on the plan, a little in front of a wall. */ at?: Point }
 interface Events {
   onPick: (picked: Picked) => void;
   onOpen: (picked: Picked) => void;
+  /** Where the pointer is while something is being placed. */
+  onHover: (at: Point | null) => void;
   /** Called while an item is dragged. `done` is true on release. */
   onDrag: (plan: Plan, done: boolean) => void;
   onDragCancelled: () => void;
@@ -76,6 +84,8 @@ export class Stage {
   private readonly house = new Group();
   private readonly outline = new LineSegments2(new LineSegmentsGeometry(), new LineMaterial({ linewidth: 3, depthTest: false, transparent: true }));
   private readonly made = new Map<string, Object3D>();
+  /** Where each item stands, so that moving one does not build it again. */
+  private readonly spots = new Map<string, { at: [number, number, number]; angle: number; outwards: Outwards | null }>();
   private readonly plain: Record<'plaster' | 'floor' | 'frame' | 'leaf' | 'glass' | 'metal', MeshStandardMaterial>;
   private readonly finishes = new Map<string, MeshStandardMaterial>();
   private readonly observer: ResizeObserver;
@@ -136,6 +146,7 @@ export class Stage {
     canvas.addEventListener('pointermove', this.onMove);
     canvas.addEventListener('pointerup', this.onUp);
     canvas.addEventListener('pointercancel', this.cancelDrag);
+    canvas.addEventListener('pointerleave', this.onLeave);
     canvas.addEventListener('dblclick', this.onDouble);
     canvas.addEventListener('contextmenu', prevent);
     addEventListener('keydown', this.onKey, true);
@@ -214,6 +225,7 @@ export class Stage {
     const index = project.floorOrder.indexOf(floorId);
     const stairs = project.floorOrder.some((id) => stairHoles(project, id).length > 0);
     const floors: Floor[] = [];
+    this.spots.clear();
     project.floorOrder.forEach((id, at) => {
       const floor = project.floors[id];
       // The floors below hold the shown one up. Floors above would hide it.
@@ -236,11 +248,17 @@ export class Stage {
       this.made.set(key, object);
       this.house.add(object);
     }
+    for (const [key, { at, angle, outwards }] of this.spots) {
+      const object = this.made.get(key);
+      object?.position.set(...at);
+      if (object) object.rotation.y = angle;
+      if (object) object.userData.outwards = outwards;
+    }
     this.drawOutline();
     const [lowest] = floors;
     this.ground.position.y = (lowest?.elevation ?? 0) * METRE - 0.02;
     // The ground is open where a floor goes below it.
-    const pits = lowest ? elementsOf(lowest, 'platform').filter((element) => element.height < 0).flatMap((element) => triangulate(areaRings(lowest, element.outline) ?? [])) : [];
+    const pits = lowest ? elementsOf(lowest, 'platform').filter((element) => element.height < 0).flatMap((element) => triangulate(areaRings(lowest, element.outline) ?? [])).concat(sunkenIn(lowest)) : [];
     if (coordinates(pits.flat()) !== this.groundKey) {
       this.groundKey = coordinates(pits.flat());
       this.ground.geometry.dispose();
@@ -310,7 +328,8 @@ export class Stage {
       });
     }
 
-    const holes = stairHoles(project, floor.id);
+    // A box in the floor needs a hole to be seen in.
+    const holes = [...stairHoles(project, floor.id), ...sunkenIn(floor)];
     const surfaces = surfacesOf(floor, holes);
     // A finish covers the same area exactly, so only one of the two is drawn. Both can be clicked.
     const covered = new Set(surfaces.filter((surface) => project.materials[surface.finish.materialId]).map((surface) => surface.key));
@@ -340,7 +359,12 @@ export class Stage {
         return at(this.solid(flat(lid, level, true), COVERED, null, null));
       });
     }
+    const twins = new Map<string, number>();
     for (const element of Object.values(floor.elements)) {
+      if (element.kind === 'item') {
+        this.addItem(wanted, twins, project, floor, element, cut, outwards);
+        continue;
+      }
       if (element.kind === 'ceiling' && !this.showsCeiling(element, inside)) continue;
       const pick: Pick = { floorId: floor.id, item: { kind: 'element', id: element.id } };
       const parts = elements.get(element.id)?.parts ?? [];
@@ -380,6 +404,65 @@ export class Stage {
         return at(group);
       });
     }
+  }
+
+  /** An item is built around its own middle and then put in its place. */
+  private addItem(wanted: Map<string, () => Object3D>, twins: Map<string, number>, project: Project, floor: Floor, item: Item, cut: number, walls: ReadonlyMap<string, Outwards | null>) {
+    const [frame, base] = [itemFrame(floor, item), itemBase(floor, item)];
+    if (!frame || base >= cut) return;
+    const model = modelOf(project, item.spec);
+    const scene = model && useModelScenes.getState().scenes[model.assetId];
+    const parts = partsOf(project, item);
+    const own = (part: string) => {
+      const id = item.finishes[part];
+      return id && project.materials[id];
+    };
+    const open = this.state?.openItems ?? false;
+    const shape = `item ${floor.id} ${item.id} ${JSON.stringify([item.spec, item.size])} ${parts.map(({ key }) => lookKey(own(key) || undefined)).join(' ')} ${open} ${scene ? 'ready' : ''}`;
+    const nth = (twins.get(shape) ?? 0) + 1;
+    twins.set(shape, nth);
+    const key = `${shape} ${nth}`;
+    this.spots.set(key, { at: toScene(frame.at, floor.elevation + base), angle: frame.angle, outwards: walls.get(wallUnder(floor, item) ?? '') ?? null });
+    const pick: Pick = { floorId: floor.id, item: { kind: 'element', id: item.id } };
+    wanted.set(key, () => {
+      const group = new Group();
+      if (model) {
+        if (scene) addModel(group, scene, item, model.size, pick, (part) => {
+          const material = own(part);
+          return material ? { look: this.finish(material, false, false), repeat: material.repeat } : null;
+        });
+        else {
+          // Stands in for a model that is still being read, or whose file is missing.
+          const { width, depth, height } = item.size;
+          const box = new Mesh(new BoxGeometry(width * METRE, height * METRE, depth * METRE), this.look({ key: '', name: '', standard: { colour: '#c9ced4', roughness: 0.9, metalness: 0, opacity: 0.5 } }));
+          box.position.y = (height * METRE) / 2;
+          box.userData.pick = pick;
+          group.add(box);
+        }
+        return group;
+      }
+      for (const [part, triangles] of itemMeshes(buildItem(item), open ? { doors: 1, drawers: 1 } : SHUT)) {
+        const info = parts.find((each) => each.key === part);
+        const material = own(part);
+        if (material) triangles.uvs = triangles.uvs.map((value, index) => value / (index % 2 === 0 ? material.repeat.width : material.repeat.height));
+        const mesh = this.solid(triangles, material ? this.finish(material, false, false) : info ? this.look(info) : this.plain.leaf, pick, null);
+        if (info && info.standard.opacity < 1 && !material) mesh.castShadow = false;
+        group.add(mesh);
+      }
+      return group;
+    });
+  }
+
+  /** What a part looks like without a finish of its own. */
+  private look({ standard }: PartInfo): MeshStandardMaterial {
+    const key = `look ${JSON.stringify(standard)}`;
+    let made = this.finishes.get(key);
+    if (!made) {
+      const { colour, roughness, metalness, opacity } = standard;
+      made = new MeshStandardMaterial({ color: colour, roughness, metalness, ...(opacity < 1 ? { transparent: true, opacity, depthWrite: false } : {}) });
+      this.finishes.set(key, made);
+    }
+    return made;
   }
 
   /** From outside, a false ceiling would hide the room below it, so it is only shown when asked for or chosen. */
@@ -505,14 +588,23 @@ export class Stage {
     const ray = new Raycaster();
     ray.setFromCamera(new Vector2(((event.clientX - left) / width) * 2 - 1, 1 - ((event.clientY - top) / height) * 2), this.camera);
     const shown = this.house.children.filter((object) => object.visible);
-    const hit = ray.intersectObjects(shown, true).find(({ object }) => pickOf(object) && (object.visible || object.userData.unseen));
+    const { state } = this;
+    // What is only being tried out is under the pointer, and is not there yet.
+    const isNew = ({ floorId, item }: Pick) => state?.placing === true && item.kind === 'element' && !(item.id in (state.base.floors[floorId]?.elements ?? {}));
+    const hit = ray.intersectObjects(shown, true).find(({ object }) => {
+      const pick = pickOf(object);
+      return pick && (object.visible || object.userData.unseen) && !isNew(pick);
+    });
     return { ray: ray.ray, hit, pick: hit && pickOf(hit.object) };
   }
 
   private describe(event: PointerEvent | MouseEvent): Picked {
-    const { hit, pick } = this.hitAt(event);
+    const { hit, pick, ray } = this.hitAt(event);
     const { state } = this;
     const picked: Picked = { item: pick?.item ?? null, floorId: pick?.floorId ?? state?.floorId ?? 'floor_none', shift: event.shiftKey };
+    const level = new Plane(new Vector3(0, 1, 0), -(state?.project.floors[picked.floorId]?.elevation ?? 0) * METRE);
+    const spot = hit?.point ?? ray.intersectPlane(level, new Vector3());
+    if (spot) picked.at = toPlanPoint(spot);
     const floor = pick && state?.project.floors[pick.floorId];
     const wall = pick?.wallId && floor ? deriveFloor(floor).walls.get(pick.wallId) : undefined;
     if (!hit || !pick?.wallId || !wall) return picked;
@@ -520,7 +612,12 @@ export class Stage {
     // At an opening the surface that was hit may be the far one, so the viewer's own side decides.
     const eye = subtract(toPlanPoint(this.camera.position), wall.start);
     const across = pick.item.kind === 'opening' ? eye : from;
-    return { ...picked, face: { wallId: pick.wallId, side: dot(across, leftOf(wall.direction)) > 0 ? 'left' : 'right' }, middle: dot(from, wall.direction) };
+    const side = dot(across, leftOf(wall.direction)) > 0 ? 'left' : 'right';
+    const out = leftOf(wall.direction);
+    const step = (side === 'left' ? 1 : -1) * (wall.thickness / 2 + 10);
+    const along = dot(from, wall.direction);
+    const at = { x: wall.start.x + wall.direction.x * along + out.x * step, y: wall.start.y + wall.direction.y * along + out.y * step };
+    return { ...picked, at, face: { wallId: pick.wallId, side }, middle: along };
   }
 
   private readonly onDown = (event: PointerEvent) => {
@@ -532,9 +629,13 @@ export class Stage {
     if (this.walking || !state?.editing || event.shiftKey) return;
     const { hit, pick, ray } = this.hitAt(event);
     if (!hit || !pick || pick.floorId !== state.floorId || pick.item.kind === 'room' || !includes(state.selected, pick.item)) return;
-    const wall = pick.wallId ? deriveFloor(state.project.floors[pick.floorId] ?? emptyFloor).walls.get(pick.wallId) : undefined;
+    const element = pick.item.kind === 'element' ? state.project.floors[pick.floorId]?.elements[pick.item.id] : undefined;
+    // What hangs on a wall slides over it, like a door or window.
+    const hung = element?.kind === 'item' && (element.place.on === 'wall' || element.place.on === 'opening') ? wallUnder(state.project.floors[pick.floorId], element) : null;
+    const wallId = pick.wallId ?? hung;
+    const wall = wallId ? deriveFloor(state.project.floors[pick.floorId] ?? emptyFloor).walls.get(wallId) : undefined;
     if (!wall && pick.item.kind !== 'element') return;
-    const single = pick.item.kind === 'opening' && state.selected.length === 1;
+    const single = (pick.item.kind === 'opening' || hung !== null) && state.selected.length === 1;
     const normal = single && wall ? new Vector3(-wall.direction.y, 0, -wall.direction.x) : new Vector3(0, 1, 0);
     const plane = new Plane().setFromNormalAndCoplanarPoint(normal.normalize(), hit.point);
     const start = ray.intersectPlane(plane, new Vector3());
@@ -552,6 +653,7 @@ export class Stage {
       return;
     }
     const { drag, state } = this;
+    if (state?.placing && !drag && !this.walking && (event.buttons === 0 || !this.press)) this.events.onHover(this.describe(event).at ?? null);
     if (!drag || !state) return;
     if (!drag.moved && Math.hypot(event.clientX - drag.from.x, event.clientY - drag.from.y) < DRAG_START) return;
     drag.moved = true;
@@ -561,8 +663,13 @@ export class Stage {
     const by = subtract(toPlanPoint(at), toPlanPoint(drag.start));
     const grid = state.snap && !event.metaKey && !event.ctrlKey ? state.base.settings.gridSpacing : null;
     const { item, wallId } = drag.grabbed;
-    const wall = wallId && deriveFloor(floor).walls.get(wallId);
-    drag.plan = item.kind === 'opening' && drag.items.length === 1 && wall
+    const held = item.kind === 'element' ? floor.elements[item.id] : undefined;
+    const hung = held?.kind === 'item' && drag.items.length === 1 && (held.place.on === 'wall' || held.place.on === 'opening') ? held : null;
+    const wall = deriveFloor(floor).walls.get(wallId ?? (hung && wallUnder(floor, hung)) ?? '');
+    if (hung && wall) {
+      const slid = slideItem(floor, hung, dot(by, wall.direction), (at.y - drag.start.y) / METRE, grid);
+      drag.plan = { ok: true, commands: [{ type: 'element.set', floorId: floor.id, element: slid }] };
+    } else drag.plan = item.kind === 'opening' && drag.items.length === 1 && wall
       ? planSlide(floor, item.id, dot(by, wall.direction), (at.y - drag.start.y) / METRE, grid)
       : planDrag(floor, drag.items, by, grid);
     this.events.onDrag(drag.plan, false);
@@ -577,9 +684,15 @@ export class Stage {
       if (drag.plan) this.events.onDrag(drag.plan, true);
       return;
     }
+    if (!press && this.state?.placing && event.button === 0) {
+      this.events.onPick(this.describe(event)); // let go of something dragged in from the library
+      return;
+    }
     if (event.button !== 0 || !press || this.walking || Math.hypot(event.clientX - press.x, event.clientY - press.y) > DRAG_START) return;
     this.events.onPick(this.describe(event));
   };
+
+  private readonly onLeave = () => { if (this.state?.placing) this.events.onHover(null); };
 
   private readonly cancelDrag = () => {
     if (!this.drag) return;
@@ -762,7 +875,53 @@ function extentOf(floor: Floor, element: Element): [number, number] {
     case 'column': return [element.base, columnTop(floor, element)];
     case 'beam': return [beamTop(floor, element) - element.depth, beamTop(floor, element)];
     case 'stair': return [0, element.rise];
+    case 'item': {
+      const base = itemBase(floor, element);
+      return [base, base + element.size.height];
+    }
   }
+}
+
+/** Holes for what is let into the floor itself. A drawer in a platform is behind the platform's side. */
+function sunkenIn(floor: Floor): Point[][] {
+  return elementsOf(floor, 'item').flatMap((item) => (item.place.on === 'floor' && itemBase(floor, item) < 0 && itemBase(floor, item) + item.size.height > -1 ? [itemRing(floor, item)] : [])).filter((ring) => ring.length > 0);
+}
+
+/** The wall that an item hangs on, by itself or through what it stands on. */
+function wallUnder(floor: Floor | undefined, item: Item): WallId | null {
+  let each: Item | null = item;
+  for (let steps = 0; floor && each && steps < 20; steps += 1) {
+    if (each.place.on === 'wall') return each.place.wallId;
+    if (each.place.on === 'opening') return floor.openings[each.place.openingId]?.wallId ?? null;
+    each = hostOf(floor, each);
+  }
+  return null;
+}
+
+/** A copy of an imported model at the size of the item. Its file is not changed. */
+function addModel(group: Group, scene: Group, { size }: Item, own: Item['size'], pick: Pick, finishOf: (part: string) => { look: MeshStandardMaterial; repeat: Material['repeat'] } | null) {
+  const scale = new Vector3(size.width / own.width, size.height / own.height, size.depth / own.depth);
+  scene.updateMatrixWorld(true);
+  scene.traverse((object) => {
+    if (!(object instanceof Mesh)) return;
+    const mesh = object as Mesh<BoxGeometry, MeshStandardMaterial>;
+    const finish = finishOf(mesh.material.name);
+    const copy = new Mesh(mesh.geometry.clone().applyMatrix4(mesh.matrixWorld).scale(scale.x, scale.y, scale.z), finish?.look ?? mesh.material);
+    if (finish) {
+      // The finish is laid on from the side that each surface faces most, at its real size.
+      const [position, normal, uv] = [copy.geometry.getAttribute('position'), copy.geometry.getAttribute('normal'), copy.geometry.getAttribute('uv')];
+      for (let i = 0; i < position.count; i += 1) {
+        const [x, y, z] = [position.getX(i) / METRE, position.getY(i) / METRE, position.getZ(i) / METRE];
+        const [nx, ny, nz] = [Math.abs(normal.getX(i)), Math.abs(normal.getY(i)), Math.abs(normal.getZ(i))];
+        const [u, v] = ny >= nx && ny >= nz ? [x, z] : nx > nz ? [z, y] : [x, y];
+        uv.setXY(i, u / finish.repeat.width, v / finish.repeat.height);
+      }
+    }
+    copy.castShadow = true;
+    copy.receiveShadow = true;
+    copy.userData.pick = pick;
+    group.add(copy);
+  });
 }
 
 function placePart(mesh: Mesh, { centre, angle }: Omit<Part, 'role' | 'size'>) {

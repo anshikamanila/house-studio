@@ -1,6 +1,7 @@
 import type { Draft } from 'immer';
 import { z } from 'zod';
-import { bandId, elementId, openingId, roomId, wallId, type BandId, type MaterialId, type RoomId, type WallId } from './ids.ts';
+import { bandId, elementId, openingId, roomId, wallId, type BandId, type MaterialId, type WallId } from './ids.ts';
+import { remapPlace, type Remap } from './items.ts';
 import { Refusal } from './refusal.ts';
 import type { Element, Finish, Floor, Project } from './schema.ts';
 
@@ -14,7 +15,8 @@ export const surfaceRef = z.discriminatedUnion('on', [
   z.strictObject({ on: z.literal('wall'), ...faceRef.shape }),
   z.strictObject({ on: z.literal('band'), ...faceRef.shape, bandId }),
   z.strictObject({ on: z.literal('opening'), openingId }),
-  z.strictObject({ on: z.literal('element'), elementId }),
+  /** Items have parts with a finish each. */
+  z.strictObject({ on: z.literal('element'), elementId, part: z.string().optional() }),
 ]);
 export type SurfaceRef = z.infer<typeof surfaceRef>;
 
@@ -33,6 +35,7 @@ export function finishOf(floor: Floor, surface: SurfaceRef): Finish | null {
     case 'element': {
       const element = floor.elements[surface.elementId];
       if (!element) return null;
+      if (element.kind === 'item') return plain(element.finishes[surface.part ?? '']);
       return 'finish' in element ? element.finish : plain(element.materialId);
     }
   }
@@ -67,7 +70,12 @@ export function applyFinish(floor: Draft<Floor>, surface: SurfaceRef, finish: Fi
     case 'element': {
       const element = floor.elements[surface.elementId];
       if (!element) throw new Refusal('not-found', 'That element no longer exists.', [surface.elementId]);
-      if ('finish' in element) element.finish = finish;
+      if (element.kind === 'item') {
+        if (!surface.part) throw new Refusal('invalid-value', 'Choose a part of the item first.', [element.id]);
+        if (finish?.kind === 'tiles') throw new Refusal('invalid-value', 'Furniture and fittings cannot be tiled.', [element.id]);
+        if (finish) element.finishes = { ...element.finishes, [surface.part]: finish.materialId };
+        else element.finishes = Object.fromEntries(Object.entries(element.finishes).filter(([part]) => part !== surface.part));
+      } else if ('finish' in element) element.finish = finish;
       else if (finish?.kind === 'tiles') throw new Refusal('invalid-value', 'Columns, beams and stairs cannot be tiled.', [element.id]);
       else element.materialId = finish?.materialId ?? null;
     }
@@ -116,7 +124,8 @@ export function finishesIn(floor: Floor): { materials: MaterialId[] } {
   for (const room of Object.values(floor.rooms)) [room.floorFinish, room.ceilingFinish].forEach(add);
   for (const opening of Object.values(floor.openings)) if (opening.materialId) ids.add(opening.materialId);
   for (const element of Object.values(floor.elements)) {
-    if ('finish' in element) add(element.finish);
+    if (element.kind === 'item') for (const id of Object.values(element.finishes)) ids.add(id);
+    else if ('finish' in element) add(element.finish);
     else if (element.materialId) ids.add(element.materialId);
   }
   result = { materials: [...ids] };
@@ -158,12 +167,16 @@ export function remapOrigin(finish: Finish | null, idOf: (id: WallId) => WallId 
   return { ...finish, origin: id ? { at: 'wall', wallId: id } : { at: 'surface', x: 'tile', y: 'tile' } };
 }
 
-/** The same element on a copy, where rooms and walls have other IDs. Null if it covers a room that was not copied. */
-export function remapElement(element: Element, roomOf: (id: RoomId) => RoomId | undefined, wallOf: (id: WallId) => WallId | undefined): Element | null {
+/** The same element on a copy, where everything has other IDs. Null if it covers or is attached to something that was not copied. */
+export function remapElement(element: Element, ids: Remap): Element | null {
+  if (element.kind === 'item') {
+    const place = remapPlace(element.place, ids);
+    return place && { ...element, place };
+  }
   if (!('outline' in element)) return element;
   const { outline } = element;
-  const finish = remapOrigin(element.finish, wallOf);
+  const finish = remapOrigin(element.finish, ids.wall);
   if (outline.kind === 'polygon') return { ...element, finish };
-  const id = roomOf(outline.roomId);
+  const id = ids.room(outline.roomId);
   return id ? { ...element, finish, outline: { kind: 'room', roomId: id } } : null;
 }

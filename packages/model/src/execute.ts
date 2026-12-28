@@ -1,6 +1,7 @@
 import { enablePatches, produceWithPatches, type Patch } from 'immer';
-import { applyCommand, commandSchema, tidyGroups, type Command } from './commands.ts';
+import { applyCommand, commandSchema, dropUnusedModels, tidyGroups, type Command } from './commands.ts';
 import { tidyOrigins } from './finishes.ts';
+import { tidyItems } from './items.ts';
 import type { UniqueSource } from './ids.ts';
 import { findViolations } from './invariants.ts';
 import { Refusal, firstIssue, type CommandError } from './refusal.ts';
@@ -24,6 +25,8 @@ export function execute(project: Project, command: Command, unique: UniqueSource
   try {
     edited = produceWithPatches(project, (draft) => {
       applyCommand(draft, parsed.data, { unique, lineage });
+      for (const floor of Object.values(draft.floors)) for (const id of tidyItems(floor)) Reflect.deleteProperty(floor.elements, id);
+      dropUnusedModels(draft);
       for (const floor of Object.values(draft.floors)) if (Object.keys(floor.groups).length > 0) tidyGroups(floor, lineage);
       for (const floor of Object.values(draft.floors)) tidyOrigins(floor, lineage);
     });

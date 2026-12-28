@@ -1,0 +1,11 @@
+{
+  "name": "@house/furniture",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": "./src/index.ts",
+  "dependencies": {
+    "@house/geometry": "*",
+    "@house/model": "*"
+  }
+}
