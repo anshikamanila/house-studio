@@ -96,6 +96,47 @@ describe.each([
     expect(await read(repo, project.id)).toBeNull();
   });
 
+  const version = (id: string, project: Project, createdAt = '2026-01-01T00:00:00.000Z') => ({ id: `version_${id}` as const, name: `Version ${id}`, createdAt, document: project });
+
+  it('AT-210: keeps versions unchanged while the project moves on, newest first', async () => {
+    const project = make('Original');
+    await repo.save(project, 0);
+    expect(await repo.saveVersion(project.id, version('a', project))).toEqual({ status: 'ok' });
+    expect(await repo.saveVersion(project.id, version('b', project, '2026-01-02T00:00:00.000Z'))).toEqual({ status: 'ok' });
+    await repo.save({ ...project, name: 'Later' }, 1);
+    expect(await repo.getVersion(project.id, 'version_a')).toEqual(version('a', project));
+    expect((await repo.listVersions(project.id)).map(({ name, floorCount }) => [name, floorCount])).toEqual([['Version b', 1], ['Version a', 1]]);
+    await repo.removeVersion(project.id, 'version_a');
+    expect((await repo.listVersions(project.id)).map((each) => each.id)).toEqual(['version_b']);
+    await repo.remove(project.id);
+    expect(await repo.listVersions(project.id)).toEqual([]);
+  });
+
+  it('refuses a version of a project deleted elsewhere', async () => {
+    const project = make();
+    expect(await repo.saveVersion(project.id, version('a', project))).toEqual({ status: 'not-found' });
+    expect(await repo.listVersions(project.id)).toEqual([]);
+  });
+
+  it('AT-213: keeps an image that only a version uses', async () => {
+    const project = make();
+    await repo.save(project, 0);
+    await repo.putAsset(project.id, image('plan'));
+    const meta = { id: 'asset_1', fileName: 'a.png', mimeType: 'image/png', pixelWidth: 1, pixelHeight: 1, byteSize: 4 } as const;
+    await repo.saveVersion(project.id, version('a', { ...project, assets: { asset_1: meta } }));
+    await repo.pruneAssets(project.id, [], new Date(1e12));
+    expect(await read(repo, project.id)).toBe('plan');
+    await repo.removeVersion(project.id, 'version_a');
+    await repo.pruneAssets(project.id, [], new Date(1e12));
+    expect(await read(repo, project.id)).toBeNull();
+  });
+
+  it('stores versions that come with a new project', async () => {
+    const project = make();
+    await repo.saveCopy(project, [], [version('a', project)]);
+    expect(await repo.getVersion(project.id, 'version_a')).toEqual(version('a', project));
+  });
+
   it('lists a drawing of the plan', async () => {
     await repo.save(createSample({ now: new Date(0), unique }), 0);
     expect((await repo.list())[0]?.thumbnail?.walls).toMatch(/^M/);
@@ -122,6 +163,19 @@ describe('backup files', () => {
     expect(read.images.map((each) => ({ ...each, bytes: [...new Uint8Array(each.bytes)] }))).toEqual([{ id: 'asset_1', mimeType: 'image/png', bytes: [...PNG] }]);
   });
 
+  it('AT-214: carries versions and the images only they use, and still reads version 1 files', () => {
+    const { project, images } = withImage();
+    const later = { ...project, floors: Object.fromEntries(Object.entries(project.floors).map(([id, floor]) => [id, { ...floor, underlay: null }])), assets: {} };
+    const versions = [{ id: 'version_1' as const, name: 'With image', createdAt: '2026-01-01T00:00:00.000Z', document: project }];
+    const text = writeBackup(later, images, versions);
+    expect(readBackup(text)).toMatchObject({ status: 'ok', project: later, versions, images: [{ id: 'asset_1' }] });
+    expect(readBackup(writeBackup(later, [], versions)).status).toBe('corrupt');
+    expect(readBackup(writeBackup(later, images, [{ ...versions[0], document: {} } as (typeof versions)[0]])).status).toBe('corrupt');
+    const old = JSON.parse(writeBackup(project, images)) as Record<string, unknown>;
+    Reflect.deleteProperty(old, 'versions');
+    expect(readBackup(JSON.stringify({ ...old, version: 1 }))).toMatchObject({ status: 'ok', project, versions: [] });
+  });
+
   it('refuses files that are not complete backups', () => {
     const { project, images } = withImage();
     const good = JSON.parse(writeBackup(project, images)) as { images: { data: string }[] };
@@ -132,7 +186,7 @@ describe('backup files', () => {
       JSON.stringify({ ...good, project: { ...project, floors: {} } }),
     ];
     for (const text of bad) expect(readBackup(text).status, text.slice(0, 60)).toBe('corrupt');
-    expect(readBackup(JSON.stringify({ ...good, version: 2 })).status).toBe('newer-version');
+    expect(readBackup(JSON.stringify({ ...good, version: 3 })).status).toBe('newer-version');
     expect(readBackup(JSON.stringify({ ...good, project: { ...project, schemaVersion: 7 } })).status).toBe('newer-version');
   });
 
@@ -165,6 +219,25 @@ describe('IndexedDB failures', () => {
     vi.restoreAllMocks();
     expect(await repo.load(project.id)).toMatchObject({ project: { name: 'House' }, revision: 1 });
     expect(await repo.save({ ...project, name: 'Kept' }, 1)).toEqual({ status: 'ok', revision: 2 });
+  });
+
+  it('AT-215: opens a Phase 1 database, keeps its projects and adds versions', async () => {
+    const name = `test-${unique()}`;
+    const project = make('Old');
+    const db = await openDB(name, 1, {
+      upgrade(old) {
+        old.createObjectStore('projects', { keyPath: 'id' });
+        old.createObjectStore('summaries', { keyPath: 'id' });
+        old.createObjectStore('assets', { keyPath: ['projectId', 'id'] }).createIndex('byProject', 'projectId');
+      },
+    });
+    await db.put('projects', { id: project.id, revision: 3, document: project });
+    await db.put('assets', { ...image('plan'), projectId: project.id, storedAt: 0 });
+    db.close();
+    const repo = new IndexedDbRepository(name);
+    expect(await repo.load(project.id)).toEqual({ status: 'ok', project, revision: 3 });
+    expect(await read(repo, project.id)).toBe('plan');
+    expect(await repo.saveVersion(project.id, { id: 'version_1', name: 'First', createdAt: project.createdAt, document: project })).toEqual({ status: 'ok' });
   });
 
   it('AT-008: returns damaged and newer documents untouched', async () => {

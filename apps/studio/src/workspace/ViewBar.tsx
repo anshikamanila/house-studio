@@ -9,10 +9,10 @@ import { Button } from '../ui/controls.tsx';
 
 const SNAPS: [SnapKind, string][] = [['vertex', 'Corners'], ['wall', 'Walls'], ['alignment', 'Alignment'], ['angle', '15° angles'], ['grid', 'Grid']];
 
-export function ViewBar({ editor, floor, unit }: { editor: Editor; floor: Floor; unit: DisplayUnit }) {
+export function ViewBar({ editor, floor, hasBelow, unit }: { editor: Editor; floor: Floor; hasBelow: boolean; unit: DisplayUnit }) {
   const view = useStore(editor.store, (state) => state.view);
   const pointer = useStore(editor.store, (state) => state.pointer);
-  const { grid, dimensions, snap } = useStore(preferences);
+  const { grid, dimensions, below, snap } = useStore(preferences);
   const snapMenu = useId();
   return (
     <footer className="flex h-12 shrink-0 items-center gap-1 border-t border-rule bg-sheet px-3 text-sm whitespace-nowrap">
@@ -23,7 +23,8 @@ export function ViewBar({ editor, floor, unit }: { editor: Editor; floor: Floor;
       <span aria-hidden className="mx-2 h-5 w-px bg-rule" />
       <Check label="Grid" checked={grid} onChange={(value) => { preferences.setState({ grid: value }); }} />
       <Check label="Dimensions" checked={dimensions} onChange={(value) => { preferences.setState({ dimensions: value }); }} />
-      <button type="button" popoverTarget={snapMenu} className="h-9 cursor-pointer rounded px-3 font-medium hover:bg-olive-wash">Snapping</button>
+      {hasBelow && <Check label="Floor below" checked={below} onChange={(value) => { preferences.setState({ below: value }); }} />}
+      <button type="button" popoverTarget={snapMenu} className="h-9 cursor-pointer rounded px-3 font-medium hover:bg-hover">Snapping</button>
       <div id={snapMenu} popover="auto" className="snap-menu rounded-md border border-control-line bg-sheet p-3 text-ink">
         <fieldset className="flex flex-col">
           <legend className="px-3 pb-1 font-medium">Snap to</legend>
@@ -40,8 +41,8 @@ export function ViewBar({ editor, floor, unit }: { editor: Editor; floor: Floor;
 
 function Check({ label, checked, onChange }: { label: string; checked: boolean; onChange: (checked: boolean) => void }) {
   return (
-    <label className="flex h-9 cursor-pointer items-center gap-2 rounded px-3 font-medium hover:bg-olive-wash">
-      <input type="checkbox" className="h-4 w-4 accent-olive" checked={checked} onChange={(event) => { onChange(event.target.checked); }} />
+    <label className="flex h-9 cursor-pointer items-center gap-2 rounded px-3 font-medium hover:bg-hover">
+      <input type="checkbox" className="h-4 w-4 accent-action" checked={checked} onChange={(event) => { onChange(event.target.checked); }} />
       {label}
     </label>
   );

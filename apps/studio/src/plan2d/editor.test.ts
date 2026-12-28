@@ -18,13 +18,13 @@ beforeEach(() => {
   const unique = () => String((n += 1));
   const project = createProject({ name: 'House', now: new Date(0), unique });
   session = openSession(new MemoryRepository(), { project, revision: 0 }, unique);
-  settings = createStore<Preferences>(() => ({ grid: true, dimensions: true, snap: { vertex: true, wall: true, alignment: true, angle: true, grid: true } }));
+  settings = createStore<Preferences>(() => ({ grid: true, dimensions: true, below: true, snap: { vertex: true, wall: true, alignment: true, angle: true, grid: true } }));
   editor = createEditor(session, settings);
   editor.resize({ width: 1000, height: 800 });
 });
 
 const floor = () => {
-  const found = session.store.getState().history.project.floors[editor.floorId];
+  const found = session.store.getState().history.project.floors[editor.store.getState().floorId];
   if (!found) throw new Error('no floor');
   return found;
 };
@@ -83,7 +83,7 @@ describe('drawing', () => {
   it('typed sizes allow for a shared wall of another thickness', () => {
     drawR1();
     const wall = [...deriveFloor(floor()).walls.values()].find((each) => each.start.x === 5000 && each.end.x === 5000);
-    editor.run({ type: 'wall.update', floorId: editor.floorId, wallId: wall?.id as `wall_${string}`, thickness: 400 });
+    editor.run({ type: 'wall.update', floorId: editor.store.getState().floorId, wallId: wall?.id as `wall_${string}`, thickness: 400 });
     editor.setTool('room');
     click(5000, 0);
     move(8000, 3000);
@@ -172,4 +172,44 @@ it('drops the selection when undo removes it', () => {
   expect(editor.store.getState().selection).toEqual({ kind: 'room', id: [...activeRooms(floor()).keys()][0] });
   session.store.getState().undo();
   expect(editor.store.getState().selection).toBeNull();
+});
+
+describe('several floors', () => {
+  const shown = () => floor().name;
+  const addUpper = (copy: 'outer' | null) => editor.run({
+    type: 'floor.add', name: 'Upper', elevation: 3000, copy: copy && { from: editor.store.getState().floorId, what: copy },
+  });
+
+  it('AT-205: shows a new floor, and follows undo and redo to the floor they change', () => {
+    drawR1();
+    addUpper('outer');
+    expect(shown()).toBe('Upper');
+    expect(areas()).toEqual([18.24]);
+    const ground = session.store.getState().history.project.floorOrder[0] ?? 'floor_none';
+    dragFrom(5000, 2000, 6000, 2000);
+    editor.pointerUp(at(6000, 2000));
+    expect(areas()).toEqual([22.04]);
+    editor.setFloor(ground);
+    expect(areas()).toEqual([18.24]);
+    session.store.getState().undo();
+    expect(shown()).toBe('Upper');
+    session.store.getState().undo();
+    expect(shown()).toBe('Ground floor');
+    session.store.getState().redo();
+    expect(shown()).toBe('Upper');
+  });
+
+  it('AT-206: snaps to corners of the floor below only while it is shown', () => {
+    settings.setState({ snap: { vertex: true, wall: false, alignment: false, angle: false, grid: false } });
+    drawR1();
+    const corner = Object.values(floor().vertices).find((vertex) => vertex.x > 1000 && vertex.y > 1000);
+    if (!corner) throw new Error('no corner');
+    addUpper(null);
+    editor.setTool('wall');
+    move(corner.x + 40, corner.y + 30);
+    expect(editor.store.getState().snapped?.point).toMatchObject({ x: corner.x, y: corner.y });
+    settings.setState({ below: false });
+    move(corner.x + 41, corner.y + 30);
+    expect(editor.store.getState().snapped?.kind).not.toBe('vertex');
+  });
 });

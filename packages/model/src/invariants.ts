@@ -19,6 +19,13 @@ export function findViolations(project: Project): Violation[] {
   if (order.size !== project.floorOrder.length || order.size !== floors.length || floors.some(([key]) => !order.has(key))) {
     add('The floor order does not list every floor exactly once.');
   }
+  project.floorOrder.forEach((id, index) => {
+    const [floor, next] = [project.floors[id], project.floors[project.floorOrder[index + 1] ?? id]];
+    if (!floor || !next || floor === next) return;
+    const gap = next.elevation - floor.elevation;
+    if (Math.abs(gap) <= EPS_LENGTH) add(`${floor.name} and ${next.name} would be at the same level.`, floor.id, next.id); // rule 11
+    else if (gap < 0) add('The floors are not listed from lowest to highest.', floor.id, next.id);
+  });
   checkKeys(project.assets, add);
   checkKeys(project.floors, add);
   for (const [, floor] of floors) {

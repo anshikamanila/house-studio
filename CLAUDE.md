@@ -2,7 +2,7 @@
 
 Browser-based architectural planning and interior design application. Desktop first, local first.
 
-**Current state: Phases 0 and 1 (2D geometry) are complete. Phase 2 (floors and versions) is next.** The log in `docs/ROADMAP.md` lists known limitations.
+**Current state: Phases 0 to 2 (2D geometry, floors, versions) are complete. Phase 3 (exact editing and selection) is next.** The log in `docs/ROADMAP.md` lists known limitations.
 
 ## Read first
 
@@ -24,8 +24,12 @@ If code and documents disagree, stop and resolve it. Do not let them drift.
 6. Use the shared tolerance module. No local epsilon values.
 7. Views use derived geometry from `packages/geometry`. No view calculates a wall corner itself.
 8. Packages never import React, Konva, Three.js, Zustand or browser APIs. `persistence` may use IndexedDB.
-9. An edit that breaks an invariant is refused with a typed reason. Never adjust the user's dimensions silently.
-10. The core works offline without API keys.
+9. `floorOrder` always runs from lowest to highest level, and no two floors share a level.
+10. An edit that breaks an invariant is refused with a typed reason. Never adjust the user's dimensions silently.
+11. The core works offline without API keys.
+12. New elements are stored as editable parameters. Only imported or generated models are stored as meshes.
+13. Anything that can be dragged can also be typed, and both issue the same command.
+14. Every new element type passes the shared checklist in `docs/ROADMAP.md` ("Rule for every new element type").
 
 ## No fake functionality
 
@@ -64,5 +68,5 @@ Do not add controls that do nothing, "coming soon" items, hardcoded results or i
 
 - npm workspaces. TypeScript strict, pinned to 6.0.x until `typescript-eslint` supports 7.
 - Plan axes are +X right and +Y up. The flip to screen coordinates happens only in `ViewTransform`.
-- Palette: charcoal, warm ivory, muted olive, champagne gold. Use theme tokens, not raw colours. Gold is for selection and the active tool.
+- Palette: Clean neutral (greys, blue accent), chosen by the user on 2026-12-28. Use theme tokens, not raw colours. Accent is for selection and the active tool.
 - Interface text is plain and specific. Errors say what blocked the action and what to do.

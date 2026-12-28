@@ -16,3 +16,10 @@ export class Refusal extends Error {
     this.detail = { code, message, entityIds };
   }
 }
+
+export function firstIssue(error: { issues: { path: PropertyKey[]; message: string }[] }): string {
+  const issue = error.issues[0];
+  if (!issue) return 'Unknown problem.';
+  const path = issue.path.map(String).join('.');
+  return path ? `${path}: ${issue.message}` : issue.message;
+}

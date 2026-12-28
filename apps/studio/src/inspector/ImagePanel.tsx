@@ -36,7 +36,7 @@ export function ImagePanel({ editor, project, floor, missing, onImport }: PanelP
       <div>
         <label htmlFor={opacityId} className="mb-1.5 block text-sm font-medium text-ink-soft">Opacity</label>
         <input
-          id={opacityId} type="range" min={0.1} max={1} step={0.05} className="w-full accent-olive" value={opacity ?? image.opacity}
+          id={opacityId} type="range" min={0.1} max={1} step={0.05} className="w-full accent-action" value={opacity ?? image.opacity}
           onChange={(event) => { setOpacity(Number(event.target.value)); }}
           onPointerUp={applyOpacity} onKeyUp={applyOpacity} onBlur={applyOpacity}
         />
@@ -44,7 +44,7 @@ export function ImagePanel({ editor, project, floor, missing, onImport }: PanelP
       <div className="flex gap-5">
         {([['visible', 'Show image'], ['locked', 'Lock position']] as const).map(([key, label]) => (
           <label key={key} className="flex cursor-pointer items-center gap-2">
-            <input type="checkbox" className="h-4 w-4 accent-olive" checked={image[key]} onChange={(event) => { update({ [key]: event.target.checked }); }} />
+            <input type="checkbox" className="h-4 w-4 accent-action" checked={image[key]} onChange={(event) => { update({ [key]: event.target.checked }); }} />
             {label}
           </label>
         ))}

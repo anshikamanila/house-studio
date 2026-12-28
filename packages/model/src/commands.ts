@@ -1,10 +1,11 @@
 import { MAX_COORDINATE, calibrate, distance, roundToStore } from '@house/geometry';
-import type { Draft } from 'immer';
+import { original, type Draft } from 'immer';
 import { z } from 'zod';
-import { floorId, openingId, roomId, vertexId, wallId, type OpeningId } from './ids.ts';
+import { floorId, openingId, roomId, vertexId, wallId, type FloorId, type OpeningId } from './ids.ts';
+import { readProject } from './read.ts';
 import { Refusal } from './refusal.ts';
-import { MAX_NAME_LENGTH, assetSchema, displayUnitSchema, type Project } from './schema.ts';
-import { addWall, deleteWall, getWall, joinAt, moveVertex, moveWall, setWallLength, type EditContext } from './topology.ts';
+import { MAX_NAME_LENGTH, assetSchema, displayUnitSchema, type Floor, type Project } from './schema.ts';
+import { addWall, copyWalls, deleteWall, getWall, joinAt, moveVertex, moveWall, setWallLength, type EditContext } from './topology.ts';
 
 const point = z.strictObject({ x: z.number(), y: z.number() });
 const command = <T extends string, S extends z.ZodRawShape>(type: T, shape: S) => z.strictObject({ type: z.literal(type), ...shape });
@@ -17,6 +18,12 @@ export const commandSchema = z.discriminatedUnion('type', [
   command('project.setDefaults', {
     wallThickness: z.number().optional(), wallHeight: z.number().optional(), gridSpacing: z.number().optional(),
   }),
+  /** `document` is a saved version. It is checked and upgraded like any stored file. */
+  command('project.restore', { document: z.unknown() }),
+  command('floor.add', {
+    name: z.string(), elevation: z.number(), copy: z.strictObject({ from: floorId, what: z.enum(['outer', 'all']) }).nullable(),
+  }),
+  onFloor('floor.delete', {}),
   onFloor('floor.rename', { name: z.string() }),
   onFloor('floor.setElevation', { elevation: z.number() }),
   onFloor('walls.add', {
@@ -64,6 +71,23 @@ export function applyCommand(draft: Draft<Project>, command: Command, ctx: EditC
       if (command.wallHeight !== undefined) draft.settings.defaultWallHeight = goodSize(command.wallHeight);
       if (command.gridSpacing !== undefined) draft.settings.gridSpacing = goodSize(command.gridSpacing);
       return;
+    case 'project.restore':
+      restore(draft, command.document);
+      return;
+    case 'floor.add': {
+      const id: FloorId = `floor_${ctx.unique()}`;
+      const floor: Floor = { id, name: goodName(command.name), elevation: goodLevel(command.elevation), vertices: {}, walls: {}, openings: {}, rooms: {}, underlay: null };
+      if (command.copy) {
+        const held = draft.floors[command.copy.from];
+        const source = held && original(held);
+        if (!source) throw new Refusal('not-found', 'The floor to copy no longer exists.', [command.copy.from]);
+        copyWalls(ctx, source, floor, command.copy.what);
+      }
+      draft.floors[id] = floor;
+      draft.floorOrder.push(id);
+      sortFloors(draft);
+      return;
+    }
     default:
       applyToFloor(draft, command, ctx);
   }
@@ -78,8 +102,14 @@ function applyToFloor(draft: Draft<Project>, command: Extract<Command, { floorId
       floor.name = goodName(command.name);
       return;
     case 'floor.setElevation':
-      if (Math.abs(command.elevation) > MAX_COORDINATE) throw new Refusal('invalid-value', 'Enter a level between -500 m and 500 m.');
-      floor.elevation = roundToStore(command.elevation);
+      floor.elevation = goodLevel(command.elevation);
+      sortFloors(draft);
+      return;
+    case 'floor.delete':
+      if (draft.floorOrder.length === 1) throw new Refusal('blocked', 'A project needs at least one floor.', [floor.id]);
+      draft.floorOrder.splice(draft.floorOrder.indexOf(floor.id), 1);
+      Reflect.deleteProperty(draft.floors, floor.id);
+      dropUnusedAssets(draft);
       return;
 
     case 'walls.add': {
@@ -190,6 +220,27 @@ function dropUnusedAssets(draft: Draft<Project>) {
   for (const asset of Object.values(draft.assets)) {
     if (!used.has(asset.id)) Reflect.deleteProperty(draft.assets, asset.id);
   }
+}
+
+/** Replaces everything except the project's identity and name, which say which project this is. */
+function restore(draft: Draft<Project>, document: unknown) {
+  const read = readProject(document);
+  if (read.status === 'newer-version') throw new Refusal('blocked', 'This version was saved by a newer House Studio.');
+  if (read.status === 'corrupt') throw new Refusal('blocked', `This version is damaged and cannot be restored: ${read.reason}`);
+  const { settings, floorOrder, floors, assets } = read.project;
+  Object.assign(draft, { settings, floorOrder, floors, assets });
+}
+
+/** Keeps the order that everything else relies on: lowest floor first. */
+function sortFloors(draft: Draft<Project>) {
+  const level = (id: FloorId) => draft.floors[id]?.elevation ?? 0;
+  const sorted = [...draft.floorOrder].sort((a, b) => level(a) - level(b));
+  if (sorted.some((id, index) => id !== draft.floorOrder[index])) draft.floorOrder = sorted;
+}
+
+function goodLevel(value: number): number {
+  if (Math.abs(value) > MAX_COORDINATE) throw new Refusal('invalid-value', 'Enter a level between -500 m and 500 m.');
+  return roundToStore(value);
 }
 
 function goodSize(value: number): number {

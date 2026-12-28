@@ -1,5 +1,5 @@
-import { MAX_NAME_LENGTH, copyName, copyProject, createProject, createSample, execute, type Project, type ProjectId } from '@house/model';
-import { BACKUP_EXTENSION, readBackup, writeBackup, type LoadResult, type StoredAsset } from '@house/persistence';
+import { MAX_NAME_LENGTH, copyName, copyProject, createProject, createSample, execute, readProject, type Project, type ProjectId } from '@house/model';
+import { BACKUP_EXTENSION, readBackup, writeBackup, type LoadResult, type StoredAsset, type StoredVersion } from '@house/persistence';
 import { downloadFile } from '../app/download.ts';
 import { describeError, describeSaveProblem, repository, unique } from '../app/services.ts';
 
@@ -23,8 +23,8 @@ const unreadable = (result: Exclude<LoadResult, { status: 'ok' }>): Outcome<neve
 export const createNew = (name: string) => store(createProject({ name, now: new Date(), unique }), []);
 export const openSample = () => store(createSample({ now: new Date(), unique }), []);
 
-const store = (project: Project, images: StoredAsset[]) => attempt<ProjectId>(async () => {
-  const result = await repository.saveCopy(project, images);
+const store = (project: Project, images: StoredAsset[], versions: StoredVersion[] = []) => attempt<ProjectId>(async () => {
+  const result = await repository.saveCopy(project, images, versions);
   return result.status === 'ok' ? { ok: true, value: project.id } : { ok: false, message: describeSaveProblem(result) };
 });
 
@@ -51,18 +51,27 @@ export const remove = (id: ProjectId) => attempt<null>(async () => {
   return { ok: true, value: null };
 });
 
-/** Saves a project and its images as one file. */
+/** Saves a project, its versions and its images as one file. */
 export const backUp = (id: ProjectId) => attempt<string>(async () => {
   const loaded = await repository.load(id);
   if (loaded.status !== 'ok') return unreadable(loaded);
+  const versions: StoredVersion[] = [];
+  const assets = { ...loaded.project.assets };
+  for (const { id: versionId, name } of await repository.listVersions(id)) {
+    const version = await repository.getVersion(id, versionId);
+    const read = version && readProject(version.document);
+    if (read?.status !== 'ok') return { ok: false, message: `The saved version “${name}” is damaged, so a complete backup cannot be made. Open the project and delete that version first.` };
+    versions.push(version as StoredVersion);
+    Object.assign(assets, read.project.assets);
+  }
   const images: StoredAsset[] = [];
-  for (const asset of Object.values(loaded.project.assets)) {
+  for (const asset of Object.values(assets)) {
     const found = await repository.getAsset(id, asset.id);
-    if (!found) return { ok: false, message: `The image “${asset.fileName}” is missing, so a complete backup cannot be made. Open the project and remove the image first.` };
+    if (!found) return { ok: false, message: `The image “${asset.fileName}” is missing, so a complete backup cannot be made. Open the project and remove the image, or the version that uses it, first.` };
     images.push(found);
   }
   const fileName = `${loaded.project.name.replace(/[^\p{L}\p{N} _()-]+/gu, '-').trim() || 'project'}${BACKUP_EXTENSION}`;
-  downloadFile(fileName, writeBackup(loaded.project, images));
+  downloadFile(fileName, writeBackup(loaded.project, images, versions));
   return { ok: true, value: fileName };
 });
 
@@ -72,5 +81,5 @@ export const importBackup = async (file: File) => {
   if (read.status === 'corrupt') return { ok: false, message: `This backup cannot be imported. ${read.reason}` } as const;
   if (read.status === 'newer-version') return { ok: false, message: 'This backup was made by a newer version of House Studio.' } as const;
   const { project } = read;
-  return store({ ...project, id: `project_${unique()}` }, read.images);
+  return store({ ...project, id: `project_${unique()}` }, read.images, read.versions);
 };

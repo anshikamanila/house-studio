@@ -10,7 +10,7 @@ import { toPlan, toScreen, type Size, type View } from './view.ts';
 
 type Context = CanvasRenderingContext2D;
 export interface Colours {
-  sheet: string; ink: string; soft: string; wall: string; grid: string; gridMajor: string; room: string; gold: string; danger: string; olive: string;
+  sheet: string; ink: string; soft: string; wall: string; grid: string; gridMajor: string; room: string; below: string; belowLine: string; accent: string; danger: string; action: string;
 }
 
 export function readColours(): Colours {
@@ -18,7 +18,7 @@ export function readColours(): Colours {
   const read = (name: string) => style.getPropertyValue(`--${name}`).trim();
   return {
     sheet: read('paper'), ink: read('ink'), soft: read('ink-soft'), wall: read('wall'), grid: read('grid'), gridMajor: read('grid-major'),
-    room: read('room'), gold: read('gold'), danger: read('danger'), olive: read('olive'),
+    room: read('room'), below: read('below'), belowLine: read('below-line'), accent: read('accent'), danger: read('danger'), action: read('action'),
   };
 }
 
@@ -27,6 +27,8 @@ const FONT = "'Hanken Grotesk Variable', system-ui, sans-serif";
 export interface Scene {
   project: Project;
   floor: Floor;
+  /** The floor below, if it is to be shown as an outline. */
+  below: Floor | null;
   view: View;
   size: Size;
   colours: Colours;
@@ -51,6 +53,7 @@ export function drawPlan(ctx: Context, scene: Scene) {
     ctx.fill('evenodd');
   }
   ctx.globalAlpha = 1;
+  if (scene.below) drawBelow(ctx, view, scene.below, colours);
 
   ctx.beginPath();
   for (const wall of derived.walls.values()) trace(ctx, view, wall.outline);
@@ -63,6 +66,20 @@ export function drawPlan(ctx: Context, scene: Scene) {
   for (const opening of derived.openings.values()) drawOpening(ctx, scene, opening);
   if (scene.dimensions) drawDimensions(ctx, scene, derived);
   drawRoomLabels(ctx, scene, derived);
+}
+
+/** A faint, dashed outline that cannot be mistaken for walls on this floor. */
+function drawBelow(ctx: Context, view: View, below: Floor, colours: Colours) {
+  ctx.beginPath();
+  for (const wall of deriveFloor(below).walls.values()) trace(ctx, view, wall.outline);
+  ctx.save();
+  ctx.strokeStyle = colours.belowLine;
+  ctx.lineWidth = 2;
+  ctx.setLineDash([5, 4]);
+  ctx.stroke();
+  ctx.fillStyle = colours.below; // filling afterwards hides the lines between joined walls
+  ctx.fill();
+  ctx.restore();
 }
 
 function trace(ctx: Context, view: View, ring: readonly Point[], close = true) {
@@ -195,7 +212,7 @@ function drawDimensions(ctx: Context, { project, view, colours }: Scene, derived
     const side = wall.leftRoom && !wall.rightRoom ? -1 : 1;
     // Inside a room, sit beyond the row that holds the wall's clear length.
     const gap = (side === 1 ? wall.leftRoom : wall.rightRoom) ? 27 : 11;
-    besideWall(ctx, view, wall, add(wall.start, scale(wall.direction, opening.offset + opening.width / 2)), side, gap, showLength(opening.width, unitName), colours.olive, colours.sheet);
+    besideWall(ctx, view, wall, add(wall.start, scale(wall.direction, opening.offset + opening.width / 2)), side, gap, showLength(opening.width, unitName), colours.action, colours.sheet);
   }
 }
 
@@ -227,12 +244,12 @@ export function drawOverlay(ctx: Context, scene: Scene, state: EditorState) {
 
   const { snapped, draft } = state;
   if (snapped && (state.dragging || state.tool === 'wall' || state.tool === 'room')) {
-    ctx.strokeStyle = colours.gold;
+    ctx.strokeStyle = colours.accent;
     ctx.lineWidth = 1;
     ctx.setLineDash([4, 4]);
     for (const guide of snapped.guides) line(ctx, view, [guide, snapped.point]);
     ctx.setLineDash([]);
-    marker(ctx, toScreen(view, snapped.point), snapped.kind === 'vertex' ? 6 : 4, colours.gold, colours.sheet);
+    marker(ctx, toScreen(view, snapped.point), snapped.kind === 'vertex' ? 6 : 4, colours.accent, colours.sheet);
   }
   if (draft) drawDraft(ctx, scene, derived, draft, unitName);
 }
@@ -269,7 +286,7 @@ function drawSelection(ctx: Context, scene: Scene, derived: DerivedFloor, select
     const room = activeRooms(floor).get(selection.id);
     ctx.beginPath();
     for (const ring of room?.net ?? []) trace(ctx, view, ring);
-    ctx.strokeStyle = colours.gold;
+    ctx.strokeStyle = colours.accent;
     ctx.lineWidth = 2.5;
     ctx.stroke();
     return;
@@ -280,25 +297,25 @@ function drawSelection(ctx: Context, scene: Scene, derived: DerivedFloor, select
     const { underlay } = floor;
     ctx.beginPath();
     trace(ctx, view, ([[0, 0], [1, 0], [1, 1], [0, 1]] as const).map(([x, y]) => pixelToPlan(underlay, { x: x * meta.pixelWidth, y: y * meta.pixelHeight })));
-    ctx.strokeStyle = colours.gold;
+    ctx.strokeStyle = colours.accent;
     ctx.lineWidth = 2;
     ctx.stroke();
     return;
   }
-  outlineEntity(ctx, scene, derived, selection.id, colours.gold);
+  outlineEntity(ctx, scene, derived, selection.id, colours.accent);
   const wall = selection.kind === 'wall' ? derived.walls.get(selection.id) : selection.kind === 'opening' ? derived.openings.get(selection.id)?.wall : undefined;
   if (!wall) return;
   // The inspector refers to wall ends by these letters.
   for (const [letter, end] of [['A', wall.start], ['B', wall.end]] as const) {
     const p = toScreen(view, end);
-    marker(ctx, p, 9, colours.gold, colours.sheet);
+    marker(ctx, p, 9, colours.accent, colours.sheet);
     text(ctx, letter, { x: p.x, y: p.y + 0.5 }, { colour: colours.ink, halo: colours.sheet, size: 11, weight: 700 });
   }
 }
 
 function drawDraft(ctx: Context, scene: Scene, derived: DerivedFloor, draft: Draft, unitName: DisplayUnit) {
   const { view, colours, floor, project } = scene;
-  ctx.strokeStyle = colours.gold;
+  ctx.strokeStyle = colours.accent;
   ctx.lineWidth = 2;
   if (draft.kind === 'opening') {
     const wall = derived.walls.get(draft.wallId);
@@ -319,9 +336,9 @@ function drawDraft(ctx: Context, scene: Scene, derived: DerivedFloor, draft: Dra
     if (draft.second) {
       const second = pixelToPlan(floor.underlay, draft.second);
       line(ctx, view, [first, second]);
-      marker(ctx, toScreen(view, second), 5, colours.gold, colours.sheet);
+      marker(ctx, toScreen(view, second), 5, colours.accent, colours.sheet);
     }
-    marker(ctx, toScreen(view, first), 5, colours.gold, colours.sheet);
+    marker(ctx, toScreen(view, first), 5, colours.accent, colours.sheet);
     return;
   }
   const { from, to } = draft;

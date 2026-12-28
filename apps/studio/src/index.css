@@ -2,65 +2,59 @@
 @import '@fontsource-variable/hanken-grotesk';
 
 /*
- * Surfaces, from frame to content: chrome (charcoal frame), sheet (panels), paper (drawing and fields).
- * Gold marks selection and the active tool only.
+ * Neutral greys, so that attention stays on the plan and on the materials shown in it.
+ * Surfaces: chrome (top bar and tools), sheet (panels), paper (drawing and fields).
+ * Accent marks selection and the active tool only.
  */
 :root {
   color-scheme: light;
-  --sheet: #f5f1e6;
-  --paper: #fffefa;
-  --ink: #242722;
-  --ink-soft: #595b50;
-  --rule: #dbd4c2;
-  --control-line: #858069;
-  --olive: #56642f;
-  --on-olive: #fffefa;
-  --olive-wash: #e3e6cf;
-  --gold: #a87918;
-  --danger: #a2321f;
-  --wall: #2b2e29;
-  --grid: #efece1;
-  --grid-major: #dcd7c6;
-  --room: #dbe2bf;
+  --sheet: #f6f7f8;
+  --paper: #ffffff;
+  --ink: #16181b;
+  --ink-soft: #5a6068;
+  --rule: #dfe2e6;
+  --control-line: #868d96;
+  --action: #1f2328;
+  --on-action: #ffffff;
+  --hover: #e8ebee;
+  --accent: #1560cc;
+  --danger: #b3261e;
+  --wall: #23272c;
+  --grid: #eff1f3;
+  --grid-major: #dde1e5;
+  --room: #e2e7ec;
+  --below: #eceef0;
+  --below-line: #8d949c;
 }
 :root[data-theme='dark'] {
   color-scheme: dark;
-  --sheet: #272a25;
-  --paper: #1e211d;
-  --ink: #f3eedf;
-  --ink-soft: #bcb9aa;
-  --rule: #3e423a;
-  --control-line: #85887a;
-  --olive: #b5c283;
-  --on-olive: #1c1f1a;
-  --olive-wash: #3b4230;
-  --gold: #e0b95f;
-  --danger: #f3a08e;
-  --wall: #ddd8c7;
-  --grid: #282c26;
-  --grid-major: #383d35;
-  --room: #48542f;
+  --sheet: #1f2226;
+  --paper: #17191c;
+  --ink: #eef0f2;
+  --ink-soft: #aab1b9;
+  --rule: #353a40;
+  --control-line: #7d858e;
+  --action: #eef0f2;
+  --on-action: #17191c;
+  --hover: #2e3338;
+  --accent: #6aa8ff;
+  --danger: #ff9d92;
+  --wall: #d3d7dc;
+  --grid: #212428;
+  --grid-major: #2f343a;
+  --room: #333b45;
+  --below: #282c31;
+  --below-line: #737a83;
 }
-/* The charcoal frame, the same in both themes. Controls inside it pick these values up. */
-.chrome,
-:root[data-theme='dark'] .chrome {
-  color-scheme: dark;
-  --sheet: #21241f;
-  --ink: #f5f0e2;
-  --ink-soft: #bdbaab;
-  --rule: #3f433a;
-  --control-line: #8a8d7e;
-  --olive-wash: #383d31;
-  --gold: #e0b95f;
-  --danger: #f3a08e;
-  --paper: transparent;
+/* The frame. Controls inside it pick these values up. */
+.chrome {
+  --sheet: #ffffff;
+  --hover: #e8f0fc;
   background: var(--sheet);
-  color: var(--ink);
 }
 :root[data-theme='dark'] .chrome {
-  --sheet: #141612;
-  --rule: #33372f;
-  --olive-wash: #2b2f25;
+  --sheet: #121416;
+  --hover: #22282f;
 }
 
 @theme inline {
@@ -72,10 +66,10 @@
   --color-ink-soft: var(--ink-soft);
   --color-rule: var(--rule);
   --color-control-line: var(--control-line);
-  --color-olive: var(--olive);
-  --color-on-olive: var(--on-olive);
-  --color-olive-wash: var(--olive-wash);
-  --color-gold: var(--gold);
+  --color-action: var(--action);
+  --color-on-action: var(--on-action);
+  --color-hover: var(--hover);
+  --color-accent: var(--accent);
   --color-danger: var(--danger);
   --color-wall: var(--wall);
 }
@@ -93,7 +87,7 @@
     margin: auto;
   }
   dialog::backdrop {
-    background: rgb(28 30 27 / 0.55);
+    background: rgb(18 20 23 / 0.5);
   }
 }
 

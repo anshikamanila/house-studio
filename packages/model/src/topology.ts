@@ -1,10 +1,11 @@
 import {
-  EPS_LENGTH, MERGE_DISTANCE, MIN_WALL_LENGTH, along, cross, deriveStructure, distance, dot, leftOf, meetLines, nearest,
+  EPS_LENGTH, MERGE_DISTANCE, MIN_WALL_LENGTH, along, cross, deriveFloor, deriveStructure, distance, dot, leftOf, meetLines, nearest,
   nearestOnSegment, roundToStore, segmentsCross, subtract, unit, type Point,
 } from '@house/geometry';
 import { current, type Draft } from 'immer';
-import type { UniqueSource, VertexId, WallId } from './ids.ts';
+import type { OpeningId, RoomId, UniqueSource, VertexId, WallId } from './ids.ts';
 import { Refusal } from './refusal.ts';
+import { activeRooms } from './rooms.ts';
 import type { Floor, Opening, Wall } from './schema.ts';
 
 export type FloorDraft = Draft<Floor>;
@@ -287,6 +288,49 @@ export function deleteWall(floor: FloorDraft, id: WallId) {
   Reflect.deleteProperty(floor.walls, id);
   for (const corner of corners) {
     if (wallsAt(floor, corner).length === 0) Reflect.deleteProperty(floor.vertices, corner);
+  }
+}
+
+/**
+ * Fills an empty floor from another, giving everything a new ID. 'outer' takes only walls with a room on
+ * exactly one side, and joins the pieces left where partitions met them. 'all' also takes openings and room names.
+ */
+export function copyWalls(ctx: EditContext, source: Floor, target: Floor, what: 'outer' | 'all') {
+  const derived = deriveFloor(source);
+  const isOuter = (id: WallId) => {
+    const wall = derived.walls.get(id);
+    return wall !== undefined && (wall.leftRoom === null) !== (wall.rightRoom === null);
+  };
+  const vertices = new Map<VertexId, VertexId>();
+  const copyVertex = (id: VertexId): VertexId => {
+    const known = vertices.get(id);
+    if (known) return known;
+    const { x, y } = getVertex(source, id);
+    const copy: VertexId = `vertex_${ctx.unique()}`;
+    target.vertices[copy] = { id: copy, x, y };
+    vertices.set(id, copy);
+    return copy;
+  };
+  const walls = new Map<WallId, WallId>();
+  for (const wall of Object.values(source.walls)) {
+    if (what === 'outer' && !isOuter(wall.id)) continue;
+    const id: WallId = `wall_${ctx.unique()}`;
+    target.walls[id] = { ...wall, id, startId: copyVertex(wall.startId), endId: copyVertex(wall.endId) };
+    walls.set(wall.id, id);
+  }
+  if (what === 'outer') {
+    for (const id of vertices.values()) if (canJoinAt(target, id)) joinAt(ctx, target, id);
+    return;
+  }
+  for (const opening of Object.values(source.openings)) {
+    const id: OpeningId = `opening_${ctx.unique()}`;
+    target.openings[id] = { ...opening, id, wallId: walls.get(opening.wallId) ?? opening.wallId };
+  }
+  for (const roomId of activeRooms(source).keys()) {
+    const room = source.rooms[roomId];
+    if (!room) continue;
+    const id: RoomId = `room_${ctx.unique()}`;
+    target.rooms[id] = { ...room, id, boundary: room.boundary.map((wall) => walls.get(wall) ?? wall) };
   }
 }
 

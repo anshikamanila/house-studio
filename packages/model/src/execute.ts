@@ -2,7 +2,7 @@ import { enablePatches, produceWithPatches, type Patch } from 'immer';
 import { applyCommand, commandSchema, type Command } from './commands.ts';
 import type { UniqueSource } from './ids.ts';
 import { findViolations } from './invariants.ts';
-import { Refusal, type CommandError } from './refusal.ts';
+import { Refusal, firstIssue, type CommandError } from './refusal.ts';
 import { reconcileRooms } from './rooms.ts';
 import { projectSchema, type Floor, type Project } from './schema.ts';
 
@@ -35,11 +35,14 @@ export function execute(project: Project, command: Command, unique: UniqueSource
   const violation = findViolations(next)[0];
   if (violation) return refuse('invariant', violation.message, violation.entityIds);
 
+  // A restored version brings its own room records, already matched.
+  if (parsed.data.type === 'project.restore') return { ok: true, project: next, patches, inverse };
+
   // Room identity is part of the same change, so that one undo restores both.
   const [matched, roomPatches, roomInverse] = produceWithPatches(next, (draft) => {
     for (const after of Object.values(next.floors)) {
-      const before = project.floors[after.id];
-      if (!before || !wallsDiffer(before, after)) continue;
+      const before = project.floors[after.id] ?? { ...after, vertices: {}, walls: {}, openings: {}, rooms: {} };
+      if (!wallsDiffer(before, after)) continue;
       const floor = draft.floors[after.id];
       if (floor) floor.rooms = reconcileRooms(before, after, lineage, unique);
     }
@@ -49,10 +52,3 @@ export function execute(project: Project, command: Command, unique: UniqueSource
 
 const wallsDiffer = (a: Floor, b: Floor) => a.walls !== b.walls || a.vertices !== b.vertices;
 const refuse = (code: CommandError['code'], message: string, entityIds: string[] = []): ExecuteResult => ({ ok: false, error: { code, message, entityIds } });
-
-export function firstIssue(error: { issues: { path: PropertyKey[]; message: string }[] }): string {
-  const issue = error.issues[0];
-  if (!issue) return 'Unknown problem.';
-  const path = issue.path.map(String).join('.');
-  return path ? `${path}: ${issue.message}` : issue.message;
-}

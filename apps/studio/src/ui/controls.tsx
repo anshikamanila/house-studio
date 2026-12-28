@@ -1,10 +1,10 @@
 import { useEffect, useId, useRef, useState, type ComponentProps, type ReactNode } from 'react';
 
 const VARIANTS = {
-  primary: 'bg-olive text-on-olive hover:opacity-90',
-  outline: 'border border-control-line bg-paper hover:bg-olive-wash',
-  quiet: 'hover:bg-olive-wash',
-  danger: 'border border-danger text-danger hover:bg-olive-wash',
+  primary: 'bg-action text-on-action hover:opacity-90',
+  outline: 'border border-control-line bg-paper hover:bg-hover',
+  quiet: 'hover:bg-hover',
+  danger: 'border border-danger text-danger hover:bg-hover',
 };
 
 export function Button({ variant = 'outline', className = '', ...props }: ComponentProps<'button'> & { variant?: keyof typeof VARIANTS }) {
@@ -18,7 +18,7 @@ export function Button({ variant = 'outline', className = '', ...props }: Compon
 }
 
 /** A modal dialog. The browser supplies focus trapping, Escape and focus return. */
-export function Dialog({ title, onClose, children }: { title: string; onClose: () => void; children: ReactNode }) {
+export function Dialog({ title, wide = false, onClose, children }: { title: string; wide?: boolean; onClose: () => void; children: ReactNode }) {
   const ref = useRef<HTMLDialogElement>(null);
   const titleId = useId();
   useEffect(() => {
@@ -43,7 +43,7 @@ export function Dialog({ title, onClose, children }: { title: string; onClose: (
           if (ref.current && !ref.current.open) ref.current.showModal();
         });
       }}
-      className="w-[440px] max-w-[calc(100vw-2rem)] rounded-md border border-control-line bg-sheet p-6 text-ink"
+      className={`${wide ? 'w-[880px]' : 'w-[440px]'} max-w-[calc(100vw-2rem)] rounded-md border border-control-line bg-sheet p-6 text-ink`}
     >
       <h2 id={titleId} className="mb-3 text-xl font-semibold text-balance">{title}</h2>
       {children}

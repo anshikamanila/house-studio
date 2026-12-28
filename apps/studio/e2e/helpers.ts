@@ -24,14 +24,23 @@ export const plan = (page: Page) => page.getByTestId('plan');
 export const summary = (page: Page) => page.getByTestId('summary');
 export const tool = (page: Page, name: string) => page.getByRole('navigation', { name: 'Drawing tools' }).getByRole('button', { name }).click();
 
+/** Moves the pointer and returns the plan position the app reports there. */
+export async function readPointer(page: Page, x: number, y: number): Promise<[number, number]> {
+  await page.mouse.move(x, y);
+  // The readout is updated on the next frame. Reading sooner can give the previous position, or none.
+  await page.evaluate(() => new Promise((done) => { requestAnimationFrame(() => requestAnimationFrame(done)); }));
+  await expect(page.getByTestId('pointer')).not.toBeEmpty();
+  const numbers = (await page.getByTestId('pointer').textContent())?.match(/-?[\d.]+/g)?.map(Number);
+  return [numbers?.[0] ?? NaN, numbers?.[1] ?? NaN];
+}
+
 /** Screen positions for plan positions, worked out from what the app itself reports under the pointer. */
 export async function planPoints(page: Page) {
   const box = await plan(page).boundingBox();
   if (!box) throw new Error('The plan is not visible');
   const read = async (x: number, y: number) => {
-    await page.mouse.move(x, y);
-    const numbers = (await page.getByTestId('pointer').textContent())?.match(/-?[\d.]+/g)?.map(Number);
-    return { x: numbers?.[0] ?? NaN, y: numbers?.[1] ?? NaN };
+    const [px, py] = await readPointer(page, x, y);
+    return { x: px, y: py };
   };
   const [sx, sy] = [box.x + 60, box.y + 120];
   const [ex, ey] = [box.x + box.width - 60, box.y + box.height - 120];

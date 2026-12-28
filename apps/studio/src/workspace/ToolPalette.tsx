@@ -14,7 +14,7 @@ export const toolForKey = (key: string) => BY_KEY.get(key.toLowerCase());
 export function ToolPalette({ editor }: { editor: Editor }) {
   const active = useStore(editor.store, (state) => state.tool);
   return (
-    <nav aria-label="Drawing tools" className="chrome flex w-[76px] shrink-0 flex-col gap-1 p-2">
+    <nav aria-label="Drawing tools" className="chrome flex w-[76px] border-r border-rule shrink-0 flex-col gap-1 p-2">
       {TOOLS.map(({ tool, name, key, path }) => (
         <button
           key={tool}
@@ -23,7 +23,7 @@ export function ToolPalette({ editor }: { editor: Editor }) {
           aria-keyshortcuts={key}
           title={`${name} (${key})`}
           onClick={() => { editor.setTool(tool); }}
-          className={`flex cursor-pointer flex-col items-center gap-0.5 rounded border-2 py-1.5 text-[13px] font-medium ${active === tool ? 'border-gold bg-olive-wash text-gold' : 'border-transparent hover:bg-olive-wash'}`}
+          className={`flex cursor-pointer flex-col items-center gap-0.5 rounded border-2 py-1.5 text-[13px] font-medium ${active === tool ? 'border-accent bg-hover text-accent' : 'border-transparent hover:bg-hover'}`}
         >
           <svg aria-hidden viewBox="0 0 21 21" className="h-[22px] w-[22px] fill-none stroke-current" strokeWidth="1.5" strokeLinejoin="round"><path d={path} /></svg>
           {name}

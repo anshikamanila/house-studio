@@ -1,5 +1,5 @@
-import { firstIssue } from './execute.ts';
 import { findViolations } from './invariants.ts';
+import { firstIssue } from './refusal.ts';
 import { SCHEMA_VERSION, projectSchema, type Project } from './schema.ts';
 
 type Document = Record<string, unknown>;

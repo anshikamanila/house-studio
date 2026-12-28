@@ -4,7 +4,7 @@ import {
 } from '@house/geometry';
 import {
   activeRooms, formatLength, parseLength, positionAlong,
-  type Command, type CommandError, type Floor, type FloorId, type OpeningId, type Project, type RoomId, type VertexId, type WallId,
+  type Command, type CommandError, type Floor, type FloorId, type OpeningId, type Project, type RoomId, type Vertex, type VertexId, type WallId,
 } from '@house/model';
 import { createStore, type StoreApi } from 'zustand';
 import type { Preferences } from '../state/preferences.ts';
@@ -35,6 +35,8 @@ interface Drag {
 }
 
 export interface EditorState {
+  /** The floor being shown and edited. */
+  floorId: FloorId;
   tool: Tool;
   selection: Selection | null;
   view: View;
@@ -52,7 +54,10 @@ export interface EditorState {
 
 export interface Editor {
   store: StoreApi<EditorState>;
-  floorId: FloorId;
+  /** Shows another floor, keeping the view so that floors line up. */
+  setFloor: (id: FloorId) => void;
+  /** A viewer pans instead of drawing or selecting. */
+  readOnly: boolean;
   setTool: (tool: Tool) => void;
   select: (selection: Selection | null) => void;
   resize: (size: Size) => void;
@@ -84,18 +89,18 @@ export const OPENING_DEFAULTS = {
 const EMPTY_BOUNDS = { minX: 0, minY: 0, maxX: 12_000, maxY: 8000 };
 
 /** Turns pointer and keyboard input into commands. Knows nothing about Konva or the DOM. */
-export function createEditor(session: Session, preferences: StoreApi<Preferences>): Editor {
+export function createEditor(session: Session, preferences: StoreApi<Preferences>, readOnly = false): Editor {
   const project = () => session.store.getState().history.project;
-  const floorId = project().floorOrder[0];
-  if (!floorId) throw new Error('The project has no floor.');
+  const firstFloor = groundFloor(project());
   const floorOf = (from: Project): Floor => {
-    const floor = from.floors[floorId];
+    const floor = from.floors[get().floorId];
     if (!floor) throw new Error('The floor is missing.');
     return floor;
   };
   const floor = () => floorOf(project());
 
   const store = createStore<EditorState>(() => ({
+    floorId: firstFloor,
     tool: 'select', selection: null, view: { scale: 0.08, x: 100, y: 700 }, size: { width: 0, height: 0 }, pointer: null, snapped: null,
     draft: null, typed: ['', ''], preview: null, dragging: false, notice: null,
   }));
@@ -121,8 +126,17 @@ export function createEditor(session: Session, preferences: StoreApi<Preferences
   }
   // Undo and redo also change the project.
   session.store.subscribe((now, before) => {
-    if (now.history !== before.history) dropStaleSelection();
+    if (now.history === before.history) return;
+    const next = floorToShow(before.history.project, now.history.project, get().floorId);
+    if (next === get().floorId) dropStaleSelection();
+    else editor.setFloor(next);
   });
+
+  /** Corners of the floor below, while it is shown, so that walls can be drawn directly above others. */
+  function cornersBelow(): Vertex[] {
+    const below = preferences.getState().below ? floorBelow(project(), get().floorId) : null;
+    return below ? Object.values(below.vertices) : [];
+  }
 
   function snapPoint(point: Point, options: { from?: Point | undefined; without?: VertexId } = {}): SnapResult {
     const current = floor();
@@ -131,7 +145,7 @@ export function createEditor(session: Session, preferences: StoreApi<Preferences
     return snap({
       point,
       tolerance: tolerance(),
-      vertices: Object.values(current.vertices).filter((vertex) => vertex.id !== without),
+      vertices: [...Object.values(current.vertices).filter((vertex) => vertex.id !== without), ...cornersBelow()],
       walls: [...derived.walls.values()].filter((wall) => {
         const stored = current.walls[wall.id as WallId];
         return !without || (stored?.startId !== without && stored?.endId !== without);
@@ -254,7 +268,7 @@ export function createEditor(session: Session, preferences: StoreApi<Preferences
   function snapSideways(start: Point, normal: Point, wanted: number): number {
     const { snap: enabled } = preferences.getState();
     if (enabled.alignment) {
-      const levels = Object.values(floor().vertices).map((vertex) => dot(subtract(vertex, start), normal)).filter((level) => Math.abs(level) > EPS_LENGTH);
+      const levels = [...Object.values(floor().vertices), ...cornersBelow()].map((vertex) => dot(subtract(vertex, start), normal)).filter((level) => Math.abs(level) > EPS_LENGTH);
       const level = nearest(levels, (each) => Math.abs(each - wanted), tolerance());
       if (level !== undefined) return level;
     }
@@ -285,7 +299,11 @@ export function createEditor(session: Session, preferences: StoreApi<Preferences
 
   const editor: Editor = {
     store,
-    floorId,
+    readOnly,
+    setFloor: (id) => {
+      editor.cancel();
+      set({ floorId: id, selection: null, ...(get().tool === 'calibrate' ? { tool: 'select' } : {}) });
+    },
     run,
     runFromField: (command) => {
       const error = run(command);
@@ -306,7 +324,8 @@ export function createEditor(session: Session, preferences: StoreApi<Preferences
     },
     fit: () => {
       const current = floor();
-      const points: Point[] = [...deriveFloor(current).walls.values()].flatMap((wall) => wall.outline);
+      const drawn = Object.keys(current.walls).length > 0 ? current : floorBelow(project(), current.id) ?? current;
+      const points: Point[] = [...deriveFloor(drawn).walls.values()].flatMap((wall) => wall.outline);
       const image = current.underlay;
       const meta = image && project().assets[image.assetId];
       if (image?.visible && meta) {
@@ -353,7 +372,7 @@ export function createEditor(session: Session, preferences: StoreApi<Preferences
             return;
           }
           const before = new Set(Object.keys(floor().openings));
-          const error = run({ type: 'opening.add', floorId, wallId: found.wallId, kind, offset: Math.max(0, found.offset ?? found.wanted), ...OPENING_DEFAULTS[kind] });
+          const error = run({ type: 'opening.add', floorId: get().floorId, wallId: found.wallId, kind, offset: Math.max(0, found.offset ?? found.wanted), ...OPENING_DEFAULTS[kind] });
           const added = Object.values(floor().openings).find((opening) => !before.has(opening.id));
           if (!error && added) set({ tool: 'select', selection: { kind: 'opening', id: added.id }, draft: null });
           return;
@@ -449,7 +468,7 @@ export function createEditor(session: Session, preferences: StoreApi<Preferences
         editor.showNotice('Enter a length, such as 3000 or 3 m.');
         return;
       }
-      if (!run({ type: 'image.calibrate', floorId, first: draft.first, second: draft.second, distance: length })) {
+      if (!run({ type: 'image.calibrate', floorId: get().floorId, first: draft.first, second: draft.second, distance: length })) {
         set({ draft: null, tool: 'select', selection: { kind: 'image' } });
         editor.fit();
       }
@@ -464,25 +483,48 @@ export function createEditor(session: Session, preferences: StoreApi<Preferences
       const { selection } = get();
       switch (selection?.kind) {
         case 'wall':
-          run({ type: 'wall.delete', floorId, wallId: selection.id });
+          run({ type: 'wall.delete', floorId: get().floorId, wallId: selection.id });
           return;
         case 'opening':
-          run({ type: 'opening.delete', floorId, openingId: selection.id });
+          run({ type: 'opening.delete', floorId: get().floorId, openingId: selection.id });
           return;
         case 'vertex':
-          run({ type: 'vertex.join', floorId, vertexId: selection.id });
+          run({ type: 'vertex.join', floorId: get().floorId, vertexId: selection.id });
           return;
         case 'room':
           editor.showNotice('A room exists because walls enclose it. Delete a wall to open it.');
           return;
         case 'image':
-          run({ type: 'image.remove', floorId });
+          run({ type: 'image.remove', floorId: get().floorId });
           return;
         case undefined:
       }
     },
   };
   return editor;
+}
+
+/** The lowest floor at or above the zero level, or the highest one if all are below it. */
+function groundFloor(project: Project): FloorId {
+  const id = project.floorOrder.find((each) => (project.floors[each]?.elevation ?? 0) >= 0) ?? project.floorOrder.at(-1);
+  if (!id) throw new Error('The project has no floor.');
+  return id;
+}
+
+export function floorBelow(project: Project, id: FloorId): Floor | null {
+  const below = project.floorOrder[project.floorOrder.indexOf(id) - 1];
+  return (below && project.floors[below]) ?? null;
+}
+
+/** Follows the change: a new floor, or the one floor that an undo or redo altered. */
+function floorToShow(before: Project, after: Project, shown: FloorId): FloorId {
+  if (!after.floors[shown]) {
+    const index = Math.max(0, before.floorOrder.indexOf(shown) - 1);
+    return after.floorOrder[Math.min(index, after.floorOrder.length - 1)] ?? groundFloor(after);
+  }
+  const changed = after.floorOrder.filter((id) => after.floors[id] !== before.floors[id]);
+  const [only] = changed;
+  return only && changed.length === 1 ? only : shown;
 }
 
 function isOnWall(floor: Floor, point: Point): boolean {

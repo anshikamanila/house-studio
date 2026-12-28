@@ -1,8 +1,8 @@
 # House Studio: Roadmap
 
-Status: **approved 2026-12-27**.
+Status: **approved 2026-12-27**. Phases 3 onwards revised on 2026-12-28.
 
-Phases 0 and 1 follow the brief. The brief does not define later phases, so the split below is a proposal, ordered so that each phase depends only on finished work.
+Phases 0 and 1 follow the brief. Later phases combine the brief with the user's additions of 2026-12-28, ordered so that each phase depends only on finished work.
 
 ## Rules for every phase
 
@@ -55,21 +55,176 @@ Concrete plan, written after inspecting the Phase 0 code:
 
 Exit gate: AT-1xx cases, with the performance targets measured and recorded. **3D work does not start until this gate passes.**
 
-## Later phases
+## Phase 2: Floors and versions
 
-| Phase | Scope | Main dependency or risk |
+Goal: a house with several floors can be planned, and earlier states can be kept and brought back.
+
+- Floor commands: add (empty, outer walls or a full copy), delete, change level. Order follows level.
+- The floor below is drawn as an outline, and new walls can snap to its corners.
+- Versions are stored beside the project. Restoring is a command, so it can be undone.
+- Backup files carry versions.
+
+Exit gate: AT-2xx cases.
+
+## Phases 3 to 13
+
+Reordered on 2026-12-28 to include the user's additions. Exact editing and reliable geometry come first, and paid AI comes near the end. The detailed plan for a phase is written when it starts, after inspecting the code.
+
+Priority: **1** is required for the phase to finish. **2** is part of the scope and follows once priority 1 passes its tests. If a priority 2 step has to move, it is listed under limitations and given a new phase, never dropped silently.
+
+| Phase | Delivers | Needs | Main risk |
+| --- | --- | --- | --- |
+| 3. Exact editing and selection | Typed creation, all units, multi-selection, groups, menus, shortcuts | 1, 2 | Editing connected walls as a set |
+| 4. 3D editor | Derived 3D, split view, direct selection, basic walkthrough | 3 | Openings must match 2D exactly |
+| 5. Elevations | Edit Wall, straight-on exact editing | 4 | Walls divided by partitions must read as one |
+| 6. Architectural elements | Partitions, cut-outs, door types, levels, stairs, ceilings | 4, 5 | Solid geometry of unusual shapes |
+| 7. Colours and materials | Surface finishes, colour tools, material library | 4, 5, 6 | Same scale and direction in all views |
+| 8. Tile planner | Real layouts, cuts, waste | 5, 7 | Clipping on irregular rooms |
+| 9. Furniture and library | Configurable storage, placement, imports, clearances | 3, 5, 7 | One definition format for all sources |
+| 10. Light and Virtual Mode | Lighting, day and night, window views, rendering | 6, 7, 9 | Rendering cost in the browser |
+| 11. Notes, cost and comparison | Notebook, prices, estimates, side-by-side designs | 7, 8, 9 | Every cost line must be traceable |
+| 12. Image to 3D | Generated and reconstructed objects | 9, 11 | Quality and cost; needs a measured trial first |
+| 13. Export and release | PDF, PNG, CSV, accessibility, performance | all | Print scale accuracy |
+
+### Rule for every new element type
+
+A door type, column, cabinet or light is finished only when it can be:
+
+1. created and edited by typing, and by direct manipulation;
+2. selected, multi-selected, grouped, locked, duplicated, copied and deleted through the shared actions;
+3. seen and edited correctly in every view that exists and applies;
+4. undone, redone, saved, reloaded, versioned and backed up.
+
+One shared test suite checks this list for every type.
+
+### Phase 3: Exact editing and selection
+
+| Step | Priority | Deliverable |
 | --- | --- | --- |
-| 2. Floors and versions | Floor management, ghost of floor below, named versions, restore | Restore must itself be undoable |
-| 3. 3D | Derived 3D scene, split view, shared selection, walkthrough | Opening cut-outs must match 2D exactly |
-| 4. Elevations | Wall selection in 3D, orthographic editing, wall-mounted objects | Continuous walls split by partitions need to read as one elevation |
-| 5. Surfaces | Materials, colours, tile layouts, quantities | Tile clipping on non-rectangular rooms |
-| 6. Furniture | Placement, clearances, parametric creation, four consistent views | Definition format must also serve Phase 9 |
-| 7. Light and surroundings | Fixtures, daylight, window-specific exteriors | Rendering cost |
-| 8. Notebook and cost | Contextual notes, references, catalogue, estimates | Every cost line must be traceable |
-| 9. AI reconstruction | Provider interface, image to parametric furniture, manual fallback | Quality is uncertain; run a measured trial before building the interface |
-| 10. Export and release | PDF, PNG and CSV export, accessibility audit, performance pass | Print scale accuracy |
+| 3.1 | 1 | Inches, and feet and inches, in every length field and label |
+| 3.2 | 1 | `batch` command; lock and group data; schema version 2 |
+| 3.3 | 1 | `packages/interaction`: selection, filters, cycling, box selection, gesture rules, action list |
+| 3.4 | 1 | Room from typed length, width and ceiling height (stored as wall height until Phase 4 adds ceilings), placed beside the plan, at a typed point or against a wall. Room from a list of lengths and angles |
+| 3.5 | 1 | Move, rotate, duplicate, copy, paste and delete for one or many items, with preview; arrow keys; Alt-drag |
+| 3.6 | 1 | Editable dimension lines; typed position; position relative to walls, corners and room centres |
+| 3.7 | 1 | Right-click menu, selection toolbar, shortcut list, deletion message with Undo, confirmations |
+| 3.8 | 2 | Align, distribute, shared property editing, bin drop zone, room duplication |
+| 3.9 | 2 | Measuring tool, clearance readout, adjustable snap distance, suspend snapping, show and hide by category |
 
-Basic lighting needed to see the 3D scene arrives in Phase 3. Phase 7 adds user-controlled lighting.
+Only walls, rooms, doors, windows and the plan image exist at this point, so the filters list only those. Layers wait for Phase 9, when there are objects to put in them.
+
+### Phase 4: 3D editor
+
+| Step | Priority | Deliverable |
+| --- | --- | --- |
+| 4.1 | 1 | `packages/scene3d`: walls with openings, floors and ceilings as closed solids; floor and room ceiling height |
+| 4.2 | 1 | 3D view, loaded only when opened; camera controls; all floors or one |
+| 4.3 | 1 | Split view with one selection; shared selection suite passing in 3D |
+| 4.4 | 1 | Move and resize walls and openings in 3D, with typed values |
+| 4.5 | 2 | Basic walkthrough: movement, eye height, wall collision, passing through doors |
+
+### Phase 5: Elevations
+
+| Step | Priority | Deliverable |
+| --- | --- | --- |
+| 5.1 | 1 | `WallRun` and exact conversion between run, wall and plan positions |
+| 5.2 | 1 | Edit Wall: the camera turns to face the wall and the elevation opens; return to the same 3D position |
+| 5.3 | 1 | Add, move and resize openings in elevation, with editable dimension lines and shared selection |
+| 5.4 | 2 | Step between the walls of a room; switch wall side |
+
+### Phase 6: Architectural elements
+
+| Step | Priority | Deliverable |
+| --- | --- | --- |
+| 6.1 | 1 | Cut-outs: rectangle, then arch, ellipse and polygon; niches |
+| 6.2 | 1 | Partitions: partial height, timber, metal and glass; walls that do not divide a room |
+| 6.3 | 1 | Raised and sunken floor areas, platforms and steps |
+| 6.4 | 1 | Door types and opening direction; window panes, frames and glass |
+| 6.5 | 1 | False ceilings, beams and columns |
+| 6.6 | 2 | Handles, hinges, locks, grilles and shutters |
+| 6.7 | 2 | Glass panels and simple fixed shelves in cut-outs; stairs between floors |
+
+### Phase 7: Colours and materials
+
+| Step | Priority | Deliverable |
+| --- | --- | --- |
+| 7.1 | 1 | Finishes for every surface and part, wall zones, apply to matching surfaces |
+| 7.2 | 1 | Colour picker with HEX and RGB, recent and saved colours, project palettes |
+| 7.3 | 1 | Library interface and personal library; starter materials with recorded licences; texture upload |
+| 7.4 | 1 | Real texture size, rotation, grain, roughness, reflectivity, transparency, bump and normal maps |
+| 7.5 | 1 | Net surface areas for each finish |
+| 7.6 | 2 | Colours from an image; installable colour libraries |
+
+### Phase 8: Tile planner
+
+| Step | Priority | Deliverable |
+| --- | --- | --- |
+| 8.1 | 1 | Clipping of tiles to any net outline, with openings; library chosen by test |
+| 8.2 | 1 | Straight, running bond and diagonal patterns; all starting points; joint width and colour |
+| 8.3 | 1 | Cuts, slivers, tile count, spare percentage and boxes |
+| 8.4 | 1 | Wall tiling in elevation |
+| 8.5 | 2 | Herringbone, chevron, basket weave, mixed-size and custom arrangements |
+| 8.6 | 2 | Borders and skirting |
+
+### Phase 9: Furniture and library
+
+| Step | Priority | Deliverable |
+| --- | --- | --- |
+| 9.1 | 1 | Definition format and placement on floors, walls, ceilings, openings and objects |
+| 9.2 | 1 | Cabinets, wardrobes, drawers and shelving from dimensions; interior editor |
+| 9.3 | 1 | Separate doors, handles, locks and countertops; built-in units fitted to a wall or niche |
+| 9.4 | 1 | Library panel: search, drag in, or click and type; save to personal library |
+| 9.5 | 1 | GLB, GLTF and OBJ import with checks and plan symbol |
+| 9.6 | 1 | Collision, door and drawer clearance, and walking width warnings |
+| 9.7 | 2 | Tables, seating, beds, appliances, and electrical and plumbing symbols; layers |
+| 9.8 | 2 | First external library source, if one with suitable terms is found |
+
+### Phase 10: Light and Virtual Mode
+
+| Step | Priority | Deliverable |
+| --- | --- | --- |
+| 10.1 | 1 | Fixtures, sun position, day, evening and night, switches |
+| 10.2 | 1 | Virtual Mode with realistic glass, reflections and shadows; eye height; opening doors and drawers |
+| 10.3 | 1 | Exterior photographs and panoramas for each window or balcony side |
+| 10.4 | 1 | Viewpoints and screenshots |
+| 10.5 | 2 | High-quality still images, by the method the trial supports |
+
+### Phase 11: Notes, cost and comparison
+
+| Step | Priority | Deliverable |
+| --- | --- | --- |
+| 11.1 | 1 | Prices on materials, tiles and objects; estimate with traceable lines |
+| 11.2 | 1 | Compare two designs side by side, and before and after |
+| 11.3 | 1 | Notebook attached to projects, rooms, walls and objects |
+| 11.4 | 2 | Product records with links and dates; CSV price import |
+
+### Phase 12: Image to 3D
+
+| Step | Priority | Deliverable |
+| --- | --- | --- |
+| 12.1 | 1 | Trial of at least two providers on the same 10 images, with quality, time, cost and terms recorded. The user chooses before any interface is built |
+| 12.2 | 1 | Provider interface, key handling, cost estimate and spending limit |
+| 12.3 | 1 | Upload one or more images, enter known sizes, preview, correct, plan symbol, place, save |
+| 12.4 | 2 | Rebuild recognised furniture as a parametric object; fitting by hand over a photograph without a provider |
+
+### Phase 13: Export and release
+
+PDF to scale, PNG and CSV export; accessibility audit; performance pass; Firefox added to the automated tests.
+
+### Where each addition went
+
+| Addition from the user | Requirements | Phases |
+| --- | --- | --- |
+| 1. Measurement-based construction | ME-1 to ME-7, FU-3 | 3, 5, 9 |
+| 2. Advanced architectural editing | AR-1 to AR-9 | 6 |
+| 3. Direct 3D editing and elevations | VW-1 to VW-7 | 4, 5 |
+| 4. Configurable furniture and storage | FU-1 to FU-7, AS-1 to AS-4, VM-3 | 7, 9, 10 |
+| 5. Colour and material editor | SF-1, SF-4 to SF-8 | 7 |
+| 6. Tile planning | SF-2, SF-3, TL-1 to TL-4 | 8 |
+| 7. Image to 2D and 3D objects | AI-1 to AI-5, AS-2 | 9, 12 |
+| 8. Virtual walkthrough | VW-3, VM-1 to VM-5, LT-1, LT-2, EX-1 | 4, 10 |
+| 9. Practical visualisation tools | CP-1, CP-2, ME-7, FU-7, SE-7, SE-15, SE-16, AS-3, CT-1, CT-2 | 3, 7, 9, 11 |
+| Object editing and selection | SE-1 to SE-16, AS-4 | 3, then every phase |
 
 ## Log
 
@@ -78,6 +233,8 @@ Basic lighting needed to see the 3D scene arrives in Phase 3. Phase 7 adds user-
 | 2026-12-27 | Planning | Six planning documents written and approved | |
 | 2026-12-27 | 0 | Project model, commands, undo/redo, local storage, dashboard, project page with autosave, conflict handling, light and dark modes. AT-001 to AT-014 pass; browser tests pass in Chromium and WebKit | See below |
 | 2026-12-27 | 1 | Walls, rooms, doors and windows drawn, edited and measured on a 2D canvas; typed dimensions, snapping, undo; image import with scale calibration; sample project, backup files, dashboard thumbnails. AT-101 to AT-166 pass; browser tests pass in Chromium and WebKit | See below |
+| 2026-12-28 | 2 | Several floors with levels, copying, and an outline of the floor below; named versions with preview, restore and delete; backups include versions. AT-200 to AT-215 pass; browser tests pass in Chromium and WebKit | See below |
+| 2026-12-28 | Planning | Phases 3 to 13 revised to include the user's additions; data model, architecture, requirements and acceptance criteria extended | Not built yet |
 
 ### Phase 0 limitations
 
@@ -103,7 +260,6 @@ Frame times were measured in headless Chromium at 1440 x 900. The browser caps f
 ### Phase 1 limitations
 
 - Walls are straight. Room dividers without a wall are not available.
-- One floor per project. Floor management is Phase 2.
 - Lengths are in mm, cm or m. Feet and inches were left out by decision D2.
 - Plan images can be PNG, JPEG or WebP, not PDF, and cannot be rotated in the interface.
 - Drawing needs a pointer. Existing walls, rooms and openings can be selected and edited by keyboard through the inspector.
@@ -118,3 +274,17 @@ Frame times were measured in headless Chromium at 1440 x 900. The browser caps f
 - Fixed: dialogs closed themselves on the development server, so New project, Rename and Delete did nothing there. The browser tests ran only against the production build. `dev-server.spec.ts` now covers the development server.
 - The layout now fits windows down to 720 x 600. It was cut off below about 1280 wide.
 - Colours reworked for contrast: charcoal frame, ivory panels, near-white drawing sheet.
+
+### Phase 2 limitations
+
+- Floors are independent. Moving a wall does not move the wall above or below it.
+- The app does not warn if the walls of one floor reach above the level of the next.
+- A suggested level uses the wall height only, because the thickness of the floor structure is not known. The dialog says so.
+- Versions can be saved, previewed, restored and deleted, but not renamed or compared side by side.
+- Duplicating a project does not copy its versions. A backup does.
+
+The palette is now Clean neutral, chosen by the user from four options shown on the real app. It replaces the brief's charcoal, ivory, olive and gold.
+
+With two floors of 312 walls and 100 doors each, and the floor below shown, dragging, zooming and panning stay at 60 frames per second (95th percentile 16.8 ms, headless Chromium).
+
+Known test problem: on macOS, WebKit browser tests sometimes fail because a simulated mouse event reaches the page at the wrong position. A recorded case arrived about 1,490 pixels to the left of where the test aimed, and the app handled it correctly as a click outside a menu. Run a failed WebKit test again before looking for a fault in the app. No automatic retries are set, so these failures stay visible.

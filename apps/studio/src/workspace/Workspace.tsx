@@ -5,7 +5,7 @@ import { DASHBOARD, navigate, projectHash, setLeaveGuard } from '../app/router.t
 import { describeError, describeSaveProblem, repository, unique } from '../app/services.ts';
 import { Inspector } from '../inspector/Inspector.tsx';
 import { DrawPanel } from '../plan2d/DrawPanel.tsx';
-import { createEditor, type Editor, type Tool } from '../plan2d/editor.ts';
+import { createEditor, floorBelow, type Editor, type Tool } from '../plan2d/editor.ts';
 import { readImageFile } from '../plan2d/importImage.ts';
 import { PlanCanvas } from '../plan2d/PlanCanvas.tsx';
 import { useImage } from '../plan2d/useImage.ts';
@@ -15,7 +15,9 @@ import type { SaveStatus } from '../state/autosave.ts';
 import type { Session } from '../state/session.ts';
 import { Button, Dialog, DialogActions, ErrorText } from '../ui/controls.tsx';
 import { ThemeButton } from '../ui/ThemeButton.tsx';
+import { FloorBar } from './FloorBar.tsx';
 import { ToolPalette, toolForKey } from './ToolPalette.tsx';
+import { VersionsDialog } from './VersionsDialog.tsx';
 import { ViewBar } from './ViewBar.tsx';
 
 export function Workspace({ session, onReload }: { session: Session; onReload: () => void }) {
@@ -25,9 +27,11 @@ export function Workspace({ session, onReload }: { session: Session; onReload: (
   const [editor] = useState(() => createEditor(session, preferences));
   // During a drag every view shows the same preview.
   const shown = useStore(editor.store, (state) => state.preview) ?? project;
-  const floor = shown.floors[editor.floorId];
+  const floorId = useStore(editor.store, (state) => state.floorId);
+  const floor = shown.floors[floorId];
   if (!floor) throw new Error('This project has no floor.');
   const { bitmap, missing } = useImage(project.id, floor.underlay?.assetId, session.images);
+  const [showVersions, setShowVersions] = useState(false);
   const [leaveTo, setLeaveTo] = useState<string | null>(null);
 
   useEffect(() => { document.title = `${project.name} - House Studio`; }, [project.name]);
@@ -101,7 +105,7 @@ export function Workspace({ session, onReload }: { session: Session; onReload: (
       // Fills most of the view until the real scale is known.
       const scale = Math.min((size.width * 0.85) / meta.pixelWidth, (size.height * 0.85) / meta.pixelHeight);
       const origin = toPlan(view, { x: (size.width - meta.pixelWidth * scale) / 2, y: (size.height - meta.pixelHeight * scale) / 2 });
-      if (!editor.run({ type: 'image.set', floorId: editor.floorId, asset: meta, origin, mmPerPixel: scale / view.scale })) editor.setTool('calibrate');
+      if (!editor.run({ type: 'image.set', floorId, asset: meta, origin, mmPerPixel: scale / view.scale })) editor.setTool('calibrate');
     } catch (error) {
       editor.showNotice(`The image could not be stored (${describeError(error)}).`);
     }
@@ -114,22 +118,24 @@ export function Workspace({ session, onReload }: { session: Session; onReload: (
 
   return (
     <div className="flex h-screen flex-col">
-      <header className="chrome flex h-14 shrink-0 items-center gap-2 px-4">
-        <a href={DASHBOARD} className="flex h-9 items-center rounded px-3 font-medium hover:bg-olive-wash">Projects</a>
+      <header className="chrome flex h-14 border-b border-rule shrink-0 items-center gap-2 px-4">
+        <a href={DASHBOARD} className="flex h-9 items-center rounded px-3 font-medium hover:bg-hover">Projects</a>
         <span aria-hidden className="mr-2 h-5 w-px bg-rule" />
         <h1 className="min-w-0 truncate text-lg font-semibold">{project.name}</h1>
         <SaveIndicator status={save} onRetry={() => void autosave.flush()} />
         <div className="ml-auto flex items-center gap-1">
+          <Button variant="quiet" onClick={() => { editor.cancel(); setShowVersions(true); }}>Versions</Button>
           <Button variant="quiet" disabled={history.past.length === 0} onClick={undo} title="Ctrl+Z or ⌘Z">Undo</Button>
           <Button variant="quiet" disabled={history.future.length === 0} onClick={redo} title="Ctrl+Shift+Z or ⇧⌘Z">Redo</Button>
           <ThemeButton />
         </div>
       </header>
-      <p className="viewport-notice border-b border-rule bg-olive-wash px-7 py-2 text-sm">This window is smaller than House Studio is designed for. Use at least 720 × 600.</p>
+      <p className="viewport-notice border-b border-rule bg-hover px-7 py-2 text-sm">This window is smaller than House Studio is designed for. Use at least 720 × 600.</p>
 
       <div className="flex min-h-0 flex-1">
         <ToolPalette editor={editor} />
         <main className="flex min-w-0 flex-1 flex-col">
+          <FloorBar editor={editor} project={shown} floorId={floorId} />
           <div className="relative min-h-0 flex-1">
             <PlanCanvas editor={editor} project={shown} floor={floor} image={bitmap} />
             <DrawPanel editor={editor} unit={shown.settings.displayUnit} />
@@ -138,8 +144,9 @@ export function Workspace({ session, onReload }: { session: Session; onReload: (
         </main>
         <Inspector editor={editor} project={shown} floor={floor} imageMissing={missing} onImport={onImport} />
       </div>
-      <ViewBar editor={editor} floor={floor} unit={shown.settings.displayUnit} />
+      <ViewBar editor={editor} floor={floor} hasBelow={floorBelow(shown, floorId) !== null} unit={shown.settings.displayUnit} />
 
+      {showVersions && save.state !== 'conflict' && <VersionsDialog session={session} editor={editor} onClose={() => { setShowVersions(false); }} />}
       {save.state === 'conflict' && (
         <ConflictDialog session={session} deleted={save.current === null} onReload={() => { discardAndGo(onReload); }} onLeave={(to) => { discardAndGo(() => { navigate(to); }); }} />
       )}

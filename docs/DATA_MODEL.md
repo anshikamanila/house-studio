@@ -1,6 +1,6 @@
 # House Studio: Data Model and Geometry Rules
 
-Status: **approved 2026-12-27**. Types are shown as a specification. The schema in `packages/model/src/schema.ts` matches it.
+Status: **approved 2026-12-27**, section 9 extended 2026-12-28. Types are shown as a specification. The schema in `packages/model/src/schema.ts` matches it.
 
 ## 1. Units, axes and precision
 
@@ -126,6 +126,7 @@ Checked after every command and on every load.
 8. Openings on one wall do not overlap.
 9. An opening's sill is at least 0, and its sill plus height does not exceed the wall height.
 10. Thickness, height and width are positive, and all numbers are finite.
+11. `floorOrder` lists every floor once, from lowest to highest level. No two floors share a level.
 
 A command that would break an invariant fails and changes nothing. A stored file that breaks one opens as "corrupt" with the reason and can still be downloaded.
 
@@ -175,6 +176,10 @@ At each vertex, walls are sorted by angle and adjacent faces are extended until 
 - A **move** that would make walls cross is refused. Dropping a vertex on another vertex merges them; dropping one on a wall joins it there.
 - Deleting a wall deletes its openings and any vertex left unused. Remaining collinear pieces are not joined automatically; a Join command does that when the thicknesses and heights match.
 
+### Copying a floor
+
+A new floor can start empty, with everything from another floor, or with its outer walls only. An outer wall has a room on exactly one side. The pieces left where partitions met an outer wall are joined again. Copies get new IDs, so floors are independent afterwards. A plan image is never copied.
+
 ## 5. Openings and wall coordinates
 
 Anything on a wall uses wall-local coordinates:
@@ -183,7 +188,7 @@ Anything on a wall uses wall-local coordinates:
 - **v**: up from the floor level.
 - **n**: out from the centreline, positive on the left.
 
-An opening covers `u` from `offset` to `offset + width`, and `v` from `sill` to `sill + height`, through the full thickness. Moving or rotating a wall moves its openings without changing their data. Wall-mounted objects in Phase 4 use the same coordinates plus a side.
+An opening covers `u` from `offset` to `offset + width`, and `v` from `sill` to `sill + height`, through the full thickness. Moving or rotating a wall moves its openings without changing their data. Wall-mounted objects will use the same coordinates plus a side.
 
 While dragging, an opening is held within its valid range. A typed value outside the range is refused, and the allowed range is shown.
 
@@ -238,11 +243,167 @@ IndexedDB database `house-studio`:
 | `projects` | project ID | Project document and its revision |
 | `summaries` | project ID | Name, dates, thumbnail; lets the dashboard load quickly |
 | `assets` | project ID and asset ID | Image bytes and type |
+| `versions` | project ID and version ID | Name, date and a whole project document. Added in database version 2 (Phase 2) |
 
 A project and its summary are written in one transaction. Preferences such as the theme are kept in `localStorage`, because they must be known before the first paint. Duplicating a project creates a new project ID and copies its images under it. IDs inside the project stay the same, since they only need to be unique within it.
 
-The `.housestudio` backup file is a single JSON document containing the project and its images as base64, checked fully before import. An import always creates a new project.
+Duplicating a project does not copy its versions. Restoring a version replaces everything except the project's ID, creation date and name.
 
-## 9. Later additions
+The `.housestudio` backup file is a single JSON document containing the project, its versions, and the images either uses as base64, checked fully before import. File version 2 added versions; version 1 files still import. An import always creates a new project.
 
-These extend the model through migrations, without changing the entities above: surface finishes keyed by wall ID and side, wall-mounted objects, furniture definitions and instances, lights, window exteriors, notes attached to entity IDs, catalogue items and stairs linking floors.
+## 9. Planned additions
+
+Everything above describes the code today. This section is the agreed design for Phases 3 to 12. Each phase adds its part with a schema version, a migration and a migration test, and then moves the text into the sections above. Field names may change when a phase starts; the rules may not change without updating this file.
+
+### 9.1 Rules for every new element
+
+1. **Parametric first.** Walls, openings, floor regions, stairs, ceilings, cabinets and tile layouts are stored as the values the user can edit. Meshes, cut tiles, panel sizes and dimension lines are calculated from them and never stored. The only stored meshes are imported or generated models (9.7).
+2. **One transform.** Every placed item uses the placement in 9.3. No view keeps its own position.
+3. **Numbers are enough.** Every stored value has a numeric input. Handles and dragging issue the same commands as typing.
+4. **Refuse, do not adjust.** Invariants apply to the new elements as they do to walls.
+5. **References use IDs.** If the target is deleted, the command either deletes the dependent item in the same step or refuses. It never leaves a broken reference.
+
+### 9.2 Units (Phase 3)
+
+`displayUnit` gains `in` and `ft-in`. Storage stays in millimetres: 1 in = 25.4 mm and 1 ft = 304.8 mm exactly. Any length field accepts any unit whatever the display unit is: `4.2 m`, `420cm`, `14 ft`, `14' 6 1/2"`, `174.5 in`. A number without a unit uses the display unit, and in `ft-in` a bare number means feet. Inches are shown to the nearest 1/16. When that is not exact the value is marked `≈`, and leaving the field untouched never changes the stored length. Areas show m² or ft² to match.
+
+### 9.3 Placement (Phases 4 to 9)
+
+```ts
+type Placement =
+  | { on: 'floor';   x; y; elevation; rotation }          // elevation above the finished floor at that point
+  | { on: 'wall';    wallId; side: 'left' | 'right'; u; v; gap; rotation }  // section 5 coordinates
+  | { on: 'ceiling'; x; y; drop; rotation }
+  | { on: 'opening'; openingId; u; v; n; rotation }       // shelf in a niche, panel in a cut-out
+  | { on: 'object';  objectId; slot; x; y; z; rotation }  // lamp on a table
+```
+
+- The interface shows X, Y and Z for all of them. For items on a wall it also shows distance along the wall and height.
+- Items on a wall, opening or object move with their host, and their stored values do not change.
+- Positioning **relative to** a wall, corner, room centre or another object is a way of entering a position. The result is stored as an absolute position on the host. It is not a lasting constraint, because constraints between free objects need a solver and can conflict. To keep an item attached to something, host it there.
+- An item over a raised or sunken floor region takes its elevation from that region's surface.
+
+### 9.4 Groups and locks (Phase 3), layers (Phase 9)
+
+```ts
+interface Group { id; floorId; name; members: EntityRef[]; parentId: GroupId | null }
+interface Layer { id; name; visible: boolean; locked: boolean }
+```
+
+- An entity belongs to at most one group. Groups can be nested, contain no cycles, and stay on one floor. A group left with fewer than two members is removed.
+- A group stores no transform. Moving it moves its members in one command, so relative positions are exact.
+- Walls, openings and objects have `locked`. A command that would change a locked entity, **including indirectly**, is refused and names it.
+- Built-in categories (architecture, furniture, lighting, electrical, plumbing, annotations) come from the entity type. User layers are for objects. Hiding affects display and selection, never quantities or cost.
+
+### 9.5 Architectural elements (Phase 6)
+
+**Walls and partitions.** A partition is a wall, so joins, rooms and openings keep working.
+
+```ts
+interface Wall { …; construction: 'solid' | 'timber' | 'metal' | 'glass'; frame: FrameSpec | null;
+                 dividesRooms: boolean; locked: boolean }
+```
+
+`frame` holds post and rail sizes and spacing for framed types; glass adds thickness, tint and transparency. Wall height is already stored per wall. With `dividesRooms: false`, as is usual for a low partition, the wall does not split the room but its footprint is subtracted from net area, as in reference shape R5.
+
+**Openings.** One type covers doors, windows and cut-outs.
+
+```ts
+interface Opening { …;                       // offset, width, height, sill as today
+  kind: 'door' | 'window' | 'cutout';
+  shape: { type: 'rectangle' | 'arch' | 'ellipse' } | { type: 'polygon'; points };  // inside width × height
+  depth: 'through' | { side: 'left' | 'right'; depth: number };                      // a depth makes a niche
+  leaf: LeafSpec | null;                     // hinged, double, French, sliding, folding, pivot, pocket; opening direction
+  glazing: GlazingSpec | null;               // thickness, tint, transparency, panes, frame
+  hardware: HardwareSpec[]; grille: GrilleSpec | null; shutter: ShutterSpec | null }
+```
+
+Added invariants: a niche is shallower than its wall; niches on opposite sides of one place do not meet; a pocket door needs clear wall beside it at least as wide as the leaf, with no other opening in it; hardware lies on the leaf.
+
+**Floor regions.** Raised platforms, split levels and sunken seating.
+
+```ts
+interface FloorRegion { id; name; outline: { room: RoomId } | { polygon: Point[] }; height: number; edge: 'riser' | 'open' }
+```
+
+`height` is relative to the floor level and is negative for a sunken area. A polygon is an element the user drew. It is not a stored copy of a room, so the rule against storing room polygons still holds. Regions do not overlap, and lie inside the walls. Openings keep their sill from the floor level, and the inspector also shows the height above the region. A door that a raised region would block is reported by name.
+
+**Stairs and steps.** `Stair { path, width, bottom, top, risers, going, treadThickness }`. Riser height is calculated as rise ÷ risers, so risers are always equal and always add up. A stair between floors cuts its own hole in the upper floor.
+
+**Ceilings.** `Floor.ceilingHeight` is the default and a room may override it. A false ceiling is `CeilingRegion { outline, drop, thickness, edge }`, using the same outlines as a floor region.
+
+**Columns and beams.** `Column { x, y, rotation, section, base, top }` and `Beam { start, end, section, top }`. Columns are subtracted from floor finish quantities. The app makes no structural claims about either.
+
+### 9.6 Finishes, materials and tiles (Phases 7 and 8)
+
+```ts
+type SurfaceRef =
+  | { wall: WallId; side: 'left' | 'right' | 'top' | 'end'; zone?: ZoneId }
+  | { room: RoomId } | { ceiling: RoomId } | { region: RegionId; part: 'top' | 'edge' }
+  | { opening: OpeningId; part: 'reveal' | 'frame' | 'leaf' | 'glass' | 'hardware' }
+  | { object: ObjectId; part: PartId };
+interface Finish { materialId; scale; rotation; offset }
+interface Material { id; name; category; colour; maps: { colour?, normal?, bump?, roughness? }; tileSize: { width; height };
+                     roughness; metalness; reflectivity; opacity; transmission; bumpStrength; grain: 0 | 90 | null; source }
+interface PaletteColour { id; name; value: string /* sRGB hex */; reference: { library; code } | null }
+```
+
+- Finishes attach to entity IDs, so they follow geometry edits. When a wall is split, both parts keep the finish. A floor or ceiling finish belongs to the room record and follows the identity rules in section 6.
+- `tileSize` is the real size of the texture in millimetres. A material therefore has the same scale in every view.
+- A wall face can have zones, which are rectangles or polygons in (u, v). Zones on one face do not overlap.
+- Materials used in a project are copied into it. The project still opens if the library entry is changed or removed.
+
+```ts
+interface TileLayout { id; surface: SurfaceRef; tiles: TileSpec[];        // width, height, thickness, material
+  joint: { width; colour }; pattern: PatternId; rotation;
+  origin: { at: 'centre'; put: 'tile' | 'joint' } | { at: 'edge'; edge: 'left' | 'right' | 'top' | 'bottom' }
+        | { at: 'wall'; wallId } | { at: 'point'; x; y };
+  arrangement: Placement2D[] | null;                                      // custom arrangement only
+  border: BorderSpec | null; skirting: SkirtingSpec | null; sliverLimit: number; spare: number }
+```
+
+The origin is stored as a rule, so a centred layout stays centred when the room changes. Tile positions, cuts, slivers and counts are calculated. A sliver is a cut piece narrower than `sliverLimit`, which starts at one third of the tile's shorter side.
+
+### 9.7 Objects and the asset library (contract fixed now, built from Phase 7)
+
+```ts
+interface PlacedObject { id; name; definition: DefinitionRef; parameters; placement: Placement;
+                         partFinishes; layerId; locked }
+type Definition =
+  | { kind: 'parametric'; type: 'cabinet' | 'wardrobe' | 'shelving' | 'table' | …; version; parameters }
+  | { kind: 'mesh'; assetId; size: { width; depth; height }; parts: MeshPart[]; planOutline;
+      origin: 'import' | 'generated' | 'provider'; approximate: boolean }
+```
+
+**Parametric storage furniture** is a tree, not a fixed model:
+
+```ts
+interface Cabinet { width; depth; height; board; back; plinth; countertop: CountertopSpec | null; interior: Section; fronts: FrontSpec }
+type Section = { split: 'rows' | 'columns'; divider: number; children: { size: number | 'share'; section: Section }[] }
+             | { fill: 'open' | 'shelves' | 'drawers' | 'rail' | 'organiser'; … }
+```
+
+- Fixed sizes are kept exactly, and `share` children divide what is left equally. If the fixed sizes do not fit, the edit is refused and says by how much.
+- Body, doors, drawers, handles, locks and countertop are separate parts with their own finish and price. Moving parts state how they move (hinge line or slide, and limit), which Phase 10 uses to open them.
+- **Mesh objects** can be resized, recoloured by part and placed. Their internal construction cannot be edited, and the interface says so. The plan symbol is the outline seen from above, calculated from the mesh once and stored as part of the definition.
+- GLB is the stored mesh format. GLTF and OBJ are converted on import, and the user confirms the unit and up direction, because OBJ files state neither.
+
+**Library.** Every item, whether built in, personal or from a provider, comes through one interface (see the architecture notes). Placing an item copies its definition into the project with a source reference, so projects work offline and never depend on a library.
+
+### 9.8 Light, views and design comparison (Phases 10 and 11)
+
+- `Light { type, placement, colourTemperature, lumens, on }`, and `Site { latitude, longitude, north }` in the project settings.
+- `ExteriorView { host: OpeningId | { wall; side }, assetId, kind: 'photo' | 'panorama', heading, distance, eyeHeight }`. The wall form is for balconies with a railing or low wall. One view per host.
+- `Viewpoint { id, name, floorId, position, direction, fieldOfView }`.
+- How far a door or drawer is open during a walkthrough is session state, not project data.
+- Design alternatives use the version store from Phase 2. Comparing never changes either design.
+- `Price { amount, currency, per: 'item' | 'm2' | 'm' | 'box', source, date }` belongs to a material, tile or definition. Totals are calculated.
+
+### 9.9 Storage changes
+
+| Change | Phase |
+| --- | --- |
+| `library` store, outside projects, for personal colours, materials, objects and imported models | 7 |
+| Mesh files in the existing `assets` store, with their own size limits | 9 |
+| Backup files include every definition, material and mesh the project uses | 7, 9 |
+| Separate backup of the personal library | 9 |

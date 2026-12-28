@@ -4,6 +4,7 @@ import { navigate, projectHash } from '../app/router.ts';
 import { describeError, repository } from '../app/services.ts';
 import { Button, Dialog, DialogActions, ErrorText } from '../ui/controls.tsx';
 import { FilePicker } from '../ui/FilePicker.tsx';
+import { PlanThumbnail } from '../ui/PlanThumbnail.tsx';
 import { ThemeButton } from '../ui/ThemeButton.tsx';
 import { backUp, createNew, duplicate, importBackup, openSample, remove, rename } from './actions.ts';
 import { NameDialog } from './NameDialog.tsx';
@@ -70,7 +71,7 @@ export function Dashboard() {
 
   return (
     <div className="flex min-h-screen flex-col lg:grid lg:grid-cols-[264px_1fr]">
-      <header className="chrome flex items-center justify-between px-6 py-4 lg:flex-col lg:items-start lg:p-8">
+      <header className="chrome flex border-b border-rule lg:border-r lg:border-b-0 items-center justify-between px-6 py-4 lg:flex-col lg:items-start lg:p-8">
         <h1 className="text-2xl leading-[1.02] font-semibold tracking-[-0.025em] lg:text-[34px]">House <br className="hidden lg:inline" />Studio</h1>
         <div className="-mr-3 lg:mr-0 lg:-ml-3"><ThemeButton /></div>
       </header>
@@ -168,15 +169,6 @@ export function Dashboard() {
   );
 }
 
-function PlanThumbnail({ thumbnail }: { thumbnail: NonNullable<ProjectSummary['thumbnail']> }) {
-  return (
-    <svg aria-hidden viewBox={thumbnail.viewBox} className="h-16 w-24 bg-paper">
-      <path d={thumbnail.walls} className="fill-wall" />
-      <path d={thumbnail.openings} className="fill-paper" />
-    </svg>
-  );
-}
-
 function DeleteDialog({ project, onClose, onDeleted }: { project: ProjectSummary; onClose: () => void; onDeleted: () => void }) {
   const [error, setError] = useState<string | null>(null);
   const confirm = async () => {
@@ -186,7 +178,7 @@ function DeleteDialog({ project, onClose, onDeleted }: { project: ProjectSummary
   };
   return (
     <Dialog title={`Delete “${project.name}”?`} onClose={onClose}>
-      <p>The project and its images will be removed from this browser. This cannot be undone.</p>
+      <p>The project, its saved versions and its images will be removed from this browser. This cannot be undone.</p>
       {error && <ErrorText>{error}</ErrorText>}
       <DialogActions>
         <Button variant="quiet" autoFocus onClick={onClose}>Keep project</Button>

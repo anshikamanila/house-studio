@@ -22,7 +22,7 @@ export function Inspector({ imageMissing, onImport, ...props }: PanelProps & { i
           <Button variant="quiet" className="-mr-3" onClick={() => { editor.select(null); }}>Close</Button>
         </div>
       )}
-      <Panel key={selection ? `${selection.kind} ${'id' in selection ? selection.id : ''}` : 'plan'} {...props} selection={selection} imageMissing={imageMissing} onImport={onImport} />
+      <Panel key={`${floor.id} ${selection ? `${selection.kind} ${'id' in selection ? selection.id : ''}` : 'plan'}`} {...props} selection={selection} imageMissing={imageMissing} onImport={onImport} />
     </aside>
   );
 }
@@ -76,7 +76,7 @@ function WallPanel({ editor, project, floor, id }: PanelProps & { id: WallId }) 
           <div className="flex gap-5">
             {([['start', 'End A'], ['end', 'End B']] as const).map(([value, label]) => (
               <label key={value} className="flex cursor-pointer items-center gap-2">
-                <input type="radio" className="h-4 w-4 accent-olive" name={groupName} checked={fixed === value} onChange={() => { setFixed(value); }} />
+                <input type="radio" className="h-4 w-4 accent-action" name={groupName} checked={fixed === value} onChange={() => { setFixed(value); }} />
                 {label}
               </label>
             ))}
@@ -223,7 +223,7 @@ const Fact = ({ label, value }: { label: string; value: string }) => (
 );
 
 const EntityButton = ({ onClick, children }: { onClick: () => void; children: ReactNode }) => (
-  <li><button type="button" onClick={onClick} className="w-full cursor-pointer rounded px-3 py-1.5 text-left hover:bg-olive-wash">{children}</button></li>
+  <li><button type="button" onClick={onClick} className="w-full cursor-pointer rounded px-3 py-1.5 text-left hover:bg-hover">{children}</button></li>
 );
 
 function WallButton({ editor, floor, id, unit }: { editor: Editor; floor: Floor; id: WallId; unit: DisplayUnit }) {
@@ -252,6 +252,11 @@ function PlanPanel({ editor, project, floor, imageMissing, onImport }: PanelProp
           </ul>
         </Section>
       )}
+      <Section title="Floor">
+        <CommitField label="Floor name" value={floor.name} onCommit={(name) => run({ type: 'floor.rename', floorId: floor.id, name })} />
+        <LengthField label="Floor level" value={floor.elevation} unit={unit} hint="Height of the finished floor above the project’s zero level." onCommit={(elevation) => run({ type: 'floor.setElevation', floorId: floor.id, elevation })} />
+        {project.floorOrder.length > 1 && <Button variant="danger" onClick={() => { editor.run({ type: 'floor.delete', floorId: floor.id }); }}>Delete floor</Button>}
+      </Section>
       <Section title="Plan image">
         <ImagePanel editor={editor} project={project} floor={floor} missing={imageMissing} onImport={onImport} />
       </Section>
@@ -263,8 +268,6 @@ function PlanPanel({ editor, project, floor, imageMissing, onImport }: PanelProp
       <Section title="Project">
         <CommitField label="Project name" value={project.name} onCommit={(name) => run({ type: 'project.rename', name })} />
         <Choice label="Show lengths in" value={unit} options={displayUnitSchema.options.map((each) => [each, UNIT_NAMES[each]])} onChange={(each) => { run({ type: 'project.setDisplayUnit', unit: each }); }} />
-        <CommitField label="Floor name" value={floor.name} onCommit={(name) => run({ type: 'floor.rename', floorId: floor.id, name })} />
-        <LengthField label="Floor level" value={floor.elevation} unit={unit} hint="Height of the finished floor above the project’s zero level." onCommit={(elevation) => run({ type: 'floor.setElevation', floorId: floor.id, elevation })} />
         <p className="text-sm text-ink-soft">Created {date.format(new Date(project.createdAt))}</p>
       </Section>
       {walls.length > 0 && (

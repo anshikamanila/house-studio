@@ -13,7 +13,7 @@ export function FilePicker({ label, accept = 'image/png,image/jpeg,image/webp', 
           if (file) void onPick(file);
         }}
       />
-      <label htmlFor={id} className="flex h-9 grow cursor-pointer items-center justify-center rounded border border-control-line bg-paper px-3 font-medium whitespace-nowrap peer-hover:bg-olive-wash peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-ink">{label}</label>
+      <label htmlFor={id} className="flex h-9 grow cursor-pointer items-center justify-center rounded border border-control-line bg-paper px-3 font-medium whitespace-nowrap peer-hover:bg-hover peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-ink">{label}</label>
     </div>
   );
 }

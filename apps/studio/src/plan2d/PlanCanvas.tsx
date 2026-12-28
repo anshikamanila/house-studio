@@ -6,7 +6,7 @@ import { useStore } from 'zustand';
 import { useTheme } from '../app/theme.ts';
 import { preferences } from '../state/preferences.ts';
 import { drawOverlay, drawPlan, readColours, type Scene } from './draw.ts';
-import { describePlan, type Editor, type Tool } from './editor.ts';
+import { describePlan, floorBelow, type Editor, type Tool } from './editor.ts';
 
 const CURSOR: Record<Tool, string> = {
   select: 'default', wall: 'crosshair', room: 'crosshair', door: 'crosshair', window: 'crosshair', calibrate: 'crosshair',
@@ -16,7 +16,8 @@ const CURSOR: Record<Tool, string> = {
 export function PlanCanvas({ editor, project, floor, image }: { editor: Editor; project: Project; floor: Floor; image: ImageBitmap | null }) {
   const box = useRef<HTMLDivElement>(null);
   const state = useStore(editor.store);
-  const { grid, dimensions } = useStore(preferences);
+  const { grid, dimensions, below: showBelow } = useStore(preferences);
+  const below = showBelow ? floorBelow(project, floor.id) : null;
   const theme = useTheme((each) => each.theme);
   const [panning, setPanning] = useState(false);
   const spaceHeld = useRef(false);
@@ -27,9 +28,9 @@ export function PlanCanvas({ editor, project, floor, image }: { editor: Editor; 
   const colours = useMemo(() => readColours(), [theme]);
   const { view, size } = state;
   const scene = useMemo<Scene>(
-    () => ({ project, floor, view, size, colours, image, grid, dimensions }),
+    () => ({ project, floor, below, view, size, colours, image, grid, dimensions }),
     // eslint-disable-next-line react-hooks/exhaustive-deps -- text must be redrawn once its font has loaded
-    [project, floor, view, size, colours, image, grid, dimensions, fontReady],
+    [project, floor, below, view, size, colours, image, grid, dimensions, fontReady],
   );
 
   useEffect(() => {
@@ -71,16 +72,16 @@ export function PlanCanvas({ editor, project, floor, image }: { editor: Editor; 
     <div
       ref={box}
       role="img"
-      aria-label={`Floor plan: ${describePlan(floor)}`}
+      aria-label={`${floor.name} plan: ${describePlan(floor)}`}
       data-testid="plan"
       className="absolute inset-0 touch-none overflow-hidden bg-paper select-none"
-      style={{ cursor: panning ? 'grabbing' : CURSOR[state.tool] }}
+      style={{ cursor: panning ? 'grabbing' : editor.readOnly ? 'grab' : CURSOR[state.tool] }}
       onPointerDown={(event) => {
         if (event.button > 1) return;
         if (document.activeElement instanceof HTMLElement) document.activeElement.blur(); // applies a value being typed
         event.currentTarget.setPointerCapture(event.pointerId);
         const at = position(event);
-        if (event.button === 1 || spaceHeld.current) {
+        if (event.button === 1 || spaceHeld.current || editor.readOnly) {
           event.preventDefault();
           last.current = at;
           setPanning(true);

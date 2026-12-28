@@ -1,7 +1,7 @@
 import { readFile } from 'node:fs/promises';
 import { deriveFloor } from '@house/geometry';
 import { expect, test, type Page } from '@playwright/test';
-import { clickAt, createProject, drag, drawR1, plan, planPoints, row, saved, setField, storedProject, summary, tool } from './helpers.ts';
+import { readPointer, clickAt, createProject, drag, drawR1, plan, planPoints, row, saved, setField, storedProject, summary, tool } from './helpers.ts';
 
 const inspector = (page: Page) => page.getByRole('complementary', { name: 'Properties' });
 const notice = (page: Page) => page.getByRole('main').getByRole('alert');
@@ -104,7 +104,7 @@ test.describe('editing', () => {
     expect(await netAreas(page)).toEqual([19]);
     await clickAt(page, [2500, 2000]);
     await expect(inspector(page).getByText('19.00 m²')).toBeVisible();
-    await expect(plan(page)).toHaveAttribute('aria-label', 'Floor plan: 4 walls, 0 openings, 1 room');
+    await expect(plan(page)).toHaveAttribute('aria-label', 'Ground floor plan: 4 walls, 0 openings, 1 room');
     // The wall that moved is now where the canvas shows it.
     await clickAt(page, [5200, 2000]);
     await expect(inspector(page).getByRole('heading', { name: 'Wall', level: 2 })).toBeVisible();
@@ -221,18 +221,15 @@ test.describe('view', () => {
     await createProject(page, 'Zoom');
     const box = await plan(page).boundingBox();
     if (!box) throw new Error('no plan');
-    await page.mouse.move(box.x + 300, box.y + 200);
-    const read = async () => ((await page.getByTestId('pointer').textContent())?.match(/-?[\d.]+/g) ?? []).map(Number);
-    const before = await read();
+    const before = await readPointer(page, box.x + 300, box.y + 200);
     const scaleBefore = await page.getByTitle('Drawing scale on a standard screen').textContent();
     await page.keyboard.down('Control');
     await page.mouse.wheel(0, -200);
     await page.keyboard.up('Control');
     await expect(page.getByTitle('Drawing scale on a standard screen')).not.toHaveText(scaleBefore ?? '');
     await page.mouse.move(box.x + 301, box.y + 200);
-    await page.mouse.move(box.x + 300, box.y + 200);
-    const after = await read();
-    expect(Math.hypot((after[0] ?? 0) - (before[0] ?? 0), (after[1] ?? 0) - (before[1] ?? 0))).toBeLessThan(5);
+    const after = await readPointer(page, box.x + 300, box.y + 200);
+    expect(Math.hypot(after[0] - before[0], after[1] - before[1])).toBeLessThan(5);
   });
 
   test('AT-142: grid snapping can be turned off, and the choice is kept', async ({ page }) => {

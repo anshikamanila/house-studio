@@ -48,6 +48,15 @@ const step: fc.Arbitrary<Step> = fc.oneof(
     const roomId = choose(floorOf(project)?.rooms, n);
     return roomId ? { type: 'room.rename', floorId: FLOOR, roomId, name: `Named ${n}` } : null;
   }) },
+  { weight: 1, arbitrary: fc.tuple(fc.integer({ min: -2, max: 4 }), fc.constantFrom(null, 'outer' as const, 'all' as const)).map(([level, what]): Step => () => ({
+    type: 'floor.add', name: `Level ${level}`, elevation: level * 3000, copy: what && { from: FLOOR, what },
+  })) },
+  { weight: 1, arbitrary: fc.tuple(pick, fc.integer({ min: -2, max: 4 }), fc.boolean()).map(([n, level, remove]): Step => (project) => {
+    const others = project.floorOrder.filter((id) => id !== FLOOR);
+    const floorId = others[n % Math.max(1, others.length)];
+    if (!floorId) return null;
+    return remove ? { type: 'floor.delete', floorId } : { type: 'floor.setElevation', floorId, elevation: level * 3000 };
+  }) },
 );
 
 /** AT-160: whatever is done, the project stays valid, and undoing or redoing everything is exact. */
